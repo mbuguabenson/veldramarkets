@@ -1,0 +1,219 @@
+import classNames from 'classnames';
+import { observer } from 'mobx-react-lite';
+import { botNotification } from '@/components/bot-notification/bot-notification';
+import { DBOT_TABS } from '@/constants/bot-contents';
+import { useStore } from '@/hooks/useStore';
+import { sendBotToTerminal } from '@/utils/terminal-bridge';
+import {
+    LabelPairedArrowRotateLeftMdRegularIcon,
+    LabelPairedArrowRotateRightMdRegularIcon,
+    LabelPairedArrowsRotateMdRegularIcon,
+    LabelPairedChartLineMdRegularIcon,
+    LabelPairedChartTradingviewMdRegularIcon,
+    LabelPairedFloppyDiskMdRegularIcon,
+    LabelPairedFolderOpenMdRegularIcon,
+    LabelPairedMagnifyingGlassMinusMdRegularIcon,
+    LabelPairedMagnifyingGlassPlusMdRegularIcon,
+    LabelPairedObjectsAlignLeftMdRegularIcon,
+    LabelPairedWindowMaximizeMdRegularIcon,
+} from '@deriv/quill-icons/LabelPaired';
+import { localize } from '@deriv-com/translations';
+import { useDevice } from '@deriv-com/ui';
+/* [AI] - Analytics event tracking removed - see migrate-docs/MONITORING_PACKAGES.md for re-implementation guide */
+/* [/AI] */
+import ToolbarIcon from './toolbar-icon';
+
+const WorkspaceGroup = observer(() => {
+    const { dashboard, toolbar, load_modal, save_modal } = useStore();
+    const { setActiveTab, setPreviewOnPopup, setChartModalVisibility, setTradingViewModalVisibility } = dashboard;
+    const { has_redo_stack, has_undo_stack, onResetClick, onSortClick, onUndoClick, onZoomInOutClick } = toolbar;
+    const { bot_name, toggleSaveModal } = save_modal;
+    const { toggleLoadModal } = load_modal;
+    const { isDesktop } = useDevice();
+
+    const handleImportToTerminal = () => {
+        const workspace = window.Blockly?.derivWorkspace;
+        if (!workspace || !window.Blockly?.Xml) {
+            botNotification(localize('Bot Builder workspace is not ready yet.'));
+            return;
+        }
+        try {
+            const dom = window.Blockly.Xml.workspaceToDom(workspace);
+            const xml = window.Blockly.Xml.domToText(dom);
+            sendBotToTerminal(xml, bot_name || 'DBot Strategy');
+            setActiveTab(DBOT_TABS.TERMINAL);
+            botNotification(localize('Imported bot to Terminal!'));
+        } catch {
+            botNotification(localize('Failed to export current strategy to Terminal.'));
+        }
+    };
+
+    return (
+        <div className='toolbar__wrapper'>
+            <div className='toolbar__group toolbar__group-btn' data-testid='dt_toolbar_group_btn'>
+                <ToolbarIcon
+                    popover_message={localize('Reset')}
+                    icon={
+                        <span
+                            id='db-toolbar__reset-button'
+                            className='toolbar__icon'
+                            onClick={onResetClick}
+                            data-testid='dt_toolbar_reset_button'
+                        >
+                            <LabelPairedArrowsRotateMdRegularIcon />
+                        </span>
+                    }
+                />
+                <ToolbarIcon
+                    popover_message={localize('Import')}
+                    icon={
+                        <span
+                            className='toolbar__icon'
+                            id='db-toolbar__import-button'
+                            data-testid='dt_toolbar_import_button'
+                            onClick={() => {
+                                setPreviewOnPopup(true);
+                                toggleLoadModal();
+                                /* [AI] - Analytics event tracking removed - see migrate-docs/MONITORING_PACKAGES.md for re-implementation guide */
+                                /* [/AI] */
+                            }}
+                        >
+                            <LabelPairedFolderOpenMdRegularIcon />
+                        </span>
+                    }
+                />
+                <ToolbarIcon
+                    popover_message={localize('Save')}
+                    icon={
+                        <span
+                            className='toolbar__icon'
+                            id='db-toolbar__save-button'
+                            data-testid='dt_toolbar_save_button'
+                            onClick={toggleSaveModal}
+                        >
+                            <LabelPairedFloppyDiskMdRegularIcon />
+                        </span>
+                    }
+                />
+                <ToolbarIcon
+                    popover_message={localize('Sort blocks')}
+                    icon={
+                        <span
+                            className='toolbar__icon'
+                            id='db-toolbar__sort-button'
+                            data-testid='dt_toolbar_sort_button'
+                            onClick={onSortClick}
+                        >
+                            <LabelPairedObjectsAlignLeftMdRegularIcon />
+                        </span>
+                    }
+                />
+                {isDesktop && (
+                    <>
+                        <div className='vertical-divider' />
+                        <ToolbarIcon
+                            popover_message={localize('Charts')}
+                            icon={
+                                <span
+                                    className='toolbar__icon'
+                                    id='db-toolbar__charts-button'
+                                    onClick={() => setChartModalVisibility()}
+                                >
+                                    <LabelPairedChartLineMdRegularIcon />
+                                </span>
+                            }
+                        />
+                        <ToolbarIcon
+                            popover_message={localize('TradingView Chart')}
+                            icon={
+                                <span
+                                    className='toolbar__icon'
+                                    id='db-toolbar__tradingview-button'
+                                    onClick={() => setTradingViewModalVisibility()}
+                                >
+                                    <LabelPairedChartTradingviewMdRegularIcon />
+                                </span>
+                            }
+                        />
+                    </>
+                )}
+                <div className='vertical-divider' />
+                <ToolbarIcon
+                    popover_message={localize('Undo')}
+                    icon={
+                        <span
+                            className={classNames('toolbar__icon undo', {
+                                'toolbar__icon--disabled': !has_undo_stack,
+                            })}
+                            id='db-toolbar__undo-button'
+                            data-testid='dt_toolbar_undo_button'
+                            onClick={() => onUndoClick(/* redo */ false)}
+                        >
+                            <LabelPairedArrowRotateLeftMdRegularIcon />
+                        </span>
+                    }
+                />
+                <ToolbarIcon
+                    popover_message={localize('Redo')}
+                    icon={
+                        <span
+                            className={classNames('toolbar__icon redo', {
+                                'toolbar__icon--disabled': !has_redo_stack,
+                            })}
+                            id='db-toolbar__redo-button'
+                            data-testid='dt_toolbar_redo_button'
+                            onClick={() => onUndoClick(/* redo */ true)}
+                        >
+                            <LabelPairedArrowRotateRightMdRegularIcon />
+                        </span>
+                    }
+                />
+                <div className='vertical-divider' />
+                <ToolbarIcon
+                    popover_message={localize('Zoom in')}
+                    icon={
+                        <span
+                            className='toolbar__icon'
+                            id='db-toolbar__zoom-in-button'
+                            data-testid='dt_toolbar_zoom_in_button'
+                            onClick={() => onZoomInOutClick(/* in */ true)}
+                        >
+                            <LabelPairedMagnifyingGlassPlusMdRegularIcon />
+                        </span>
+                    }
+                />
+                <ToolbarIcon
+                    popover_message={localize('Zoom out')}
+                    icon={
+                        <span
+                            className='toolbar__icon'
+                            id='db-toolbar__zoom-out'
+                            data-testid='dt_toolbar_zoom_out_button'
+                            onClick={() => onZoomInOutClick(/* in */ false)}
+                        >
+                            <LabelPairedMagnifyingGlassMinusMdRegularIcon />
+                        </span>
+                    }
+                />
+                <div className='vertical-divider' />
+                <ToolbarIcon
+                    popover_message={localize('Import this bot to Terminal')}
+                    icon={
+                        <button
+                            type='button'
+                            className='toolbar__terminal-btn'
+                            id='db-toolbar__import-terminal-button'
+                            data-testid='dt_toolbar_import_terminal_button'
+                            onClick={handleImportToTerminal}
+                        >
+                            <LabelPairedWindowMaximizeMdRegularIcon />
+                            <span className='toolbar__terminal-btn-label'>{localize('Import to Terminal')}</span>
+                        </button>
+                    }
+                />
+            </div>
+        </div>
+    );
+});
+
+export default WorkspaceGroup;
