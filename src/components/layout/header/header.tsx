@@ -136,26 +136,23 @@ const AppHeader = observer(() => {
             // Show account switcher and logout when user is fully authenticated
             if (activeLoginid && !is_account_regenerating) {
                 if (position === 'left' && !isDesktop) {
-                    // For mobile left section - USD/KES converter on top of account switcher
+                    // For mobile left section - account switcher with inline USD/KES toggle dropdown
                     return (
                         <div className='auth-actions'>
-                            <div className='account-info account-info__stack'>
-                                <CurrencyConverter balance={activeAccount?.balance} currency={activeAccount?.currency} />
+                            <div className='account-info account-info__inline'>
                                 <AccountSwitcher activeAccount={activeAccount} />
+                                <CurrencyConverter />
                             </div>
                         </div>
                     );
                 } else if (position === 'right') {
-                    // For right section - transfer button (and USD/KES + account switcher on desktop)
+                    // For right section - transfer button (and account switcher + USD/KES toggle on desktop)
                     return (
                         <div className='auth-actions'>
                             {isDesktop && (
-                                <div className='account-info account-info__stack'>
-                                    <CurrencyConverter
-                                        balance={activeAccount?.balance}
-                                        currency={activeAccount?.currency}
-                                    />
+                                <div className='account-info account-info__inline'>
                                     <AccountSwitcher activeAccount={activeAccount} />
+                                    <CurrencyConverter />
                                 </div>
                             )}
                             <Button

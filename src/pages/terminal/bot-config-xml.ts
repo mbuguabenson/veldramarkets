@@ -13,6 +13,7 @@ export type TTradeTypeCatalogItem = {
     label: string;
     contracts: { value: string; label: string }[];
     needsPrediction?: boolean;
+    needsBarrier?: boolean;
 };
 
 export const TRADE_TYPE_CATALOG: TTradeTypeCatalogItem[] = [
@@ -72,6 +73,7 @@ export const TRADE_TYPE_CATALOG: TTradeTypeCatalogItem[] = [
         category: 'callput',
         tradeType: 'highlow',
         label: 'Higher / Lower',
+        needsBarrier: true,
         contracts: [
             { value: 'CALL', label: 'Higher (CALL)' },
             { value: 'PUT', label: 'Lower (PUT)' },
@@ -82,6 +84,7 @@ export const TRADE_TYPE_CATALOG: TTradeTypeCatalogItem[] = [
         category: 'touchnotouch',
         tradeType: 'touchnotouch',
         label: 'Touch / No Touch',
+        needsBarrier: true,
         contracts: [
             { value: 'ONETOUCH', label: 'Touch (ONETOUCH)' },
             { value: 'NOTOUCH', label: 'No Touch (NOTOUCH)' },
@@ -102,6 +105,7 @@ export type TBotConfigValues = {
     duration: string;
     durationUnit: string;
     prediction: string;
+    barrier?: string;
 };
 
 export type TBotAnalysisSummary = {
@@ -450,6 +454,99 @@ const buildBotAnalysis = (
     };
 };
 
+const TRADE_TYPE_ALIASES: Record<string, string> = {
+    evenodd: 'evenodd',
+    even_odd: 'evenodd',
+    digits_evenodd: 'evenodd',
+    overunder: 'overunder',
+    over_under: 'overunder',
+    digits_overunder: 'overunder',
+    matchesdiffers: 'matchesdiffers',
+    matchdiff: 'matchesdiffers',
+    match_diff: 'matchesdiffers',
+    matches_differs: 'matchesdiffers',
+    callput: 'callput',
+    risefall: 'callput',
+    rise_fall: 'callput',
+    callputequal: 'callputequal',
+    risefallequal: 'callputequal',
+    highlow: 'highlow',
+    higherlower: 'highlow',
+    higher_lower: 'highlow',
+    touchnotouch: 'touchnotouch',
+    touch_notouch: 'touchnotouch',
+};
+
+const inferTradeTypeFromXml = (
+    rawCategory: string,
+    rawTradeType: string,
+    rawContractType: string,
+    purchaseContracts: string[],
+    hasPredictionBlock: boolean,
+    hasBarrierBlock: boolean
+): { tradeTypeCategory: string; tradeType: string; contractType: string } => {
+    const normTT = rawTradeType.toLowerCase().replace(/[^a-z0-9_]/g, '');
+    const normCat = rawCategory.toLowerCase().replace(/[^a-z0-9_]/g, '');
+    const contractsUpper = [rawContractType, ...purchaseContracts].map(c => c.toUpperCase()).filter(Boolean);
+
+    let inferred = TRADE_TYPE_ALIASES[normTT] || '';
+
+    // Inspect contract / purchase types if TRADETYPE_LIST is generic/missing/unknown
+    if (!inferred) {
+        if (contractsUpper.some(c => c === 'DIGITOVER' || c === 'DIGITUNDER')) {
+            inferred = 'overunder';
+        } else if (contractsUpper.some(c => c === 'DIGITMATCH' || c === 'DIGITDIFF')) {
+            inferred = 'matchesdiffers';
+        } else if (contractsUpper.some(c => c === 'DIGITEVEN' || c === 'DIGITODD')) {
+            inferred = 'evenodd';
+        } else if (contractsUpper.some(c => c === 'CALLE' || c === 'PUTE')) {
+            inferred = 'callputequal';
+        } else if (contractsUpper.some(c => c === 'ONETOUCH' || c === 'NOTOUCH')) {
+            inferred = 'touchnotouch';
+        } else if (contractsUpper.some(c => c === 'CALL' || c === 'PUT')) {
+            inferred = hasBarrierBlock ? 'highlow' : 'callput';
+        } else if (normCat === 'digits' && hasPredictionBlock) {
+            inferred = 'overunder';
+        } else if (normCat === 'digits') {
+            inferred = 'evenodd';
+        } else if (normCat === 'callput') {
+            inferred = hasBarrierBlock ? 'highlow' : 'callput';
+        } else if (normCat === 'touchnotouch') {
+            inferred = 'touchnotouch';
+        } else if (normCat === 'callputequal') {
+            inferred = 'callputequal';
+        }
+    }
+
+    const catalogItem = TRADE_TYPE_CATALOG.find(item => item.tradeType === inferred);
+    const resolvedTradeType = catalogItem?.tradeType || rawTradeType || 'evenodd';
+    const resolvedCategory = catalogItem?.category || rawCategory || 'digits';
+
+    // Resolve contractType cleanly against catalog options
+    const normContract = rawContractType.trim();
+    const upperContract = normContract.toUpperCase();
+    let resolvedContract = normContract;
+    if (catalogItem) {
+        const match = catalogItem.contracts.find(
+            c => c.value.toUpperCase() === upperContract || c.value.toLowerCase() === normContract.toLowerCase()
+        );
+        if (match) {
+            resolvedContract = match.value;
+        } else {
+            const fromPurchase = purchaseContracts.find(p =>
+                catalogItem.contracts.some(c => c.value.toUpperCase() === p.toUpperCase())
+            );
+            resolvedContract = fromPurchase ? fromPurchase.toUpperCase() : catalogItem.contracts[0].value;
+        }
+    }
+
+    return {
+        tradeTypeCategory: resolvedCategory,
+        tradeType: resolvedTradeType,
+        contractType: resolvedContract || 'both',
+    };
+};
+
 export const parseBotConfig = (xmlString: string): TParsedBotConfig => {
     const fallback: TParsedBotConfig = {
         market: 'synthetic_index',
@@ -509,9 +606,9 @@ export const parseBotConfig = (xmlString: string): TParsedBotConfig => {
         const market = getDirectChildField(marketBlock, 'MARKET_LIST')?.textContent?.trim() || 'synthetic_index';
         const submarket = getDirectChildField(marketBlock, 'SUBMARKET_LIST')?.textContent?.trim() || 'random_index';
         const symbol = getDirectChildField(marketBlock, 'SYMBOL_LIST')?.textContent?.trim() || 'R_100';
-        const tradeTypeCategory = getDirectChildField(tradeTypeBlock, 'TRADETYPECAT_LIST')?.textContent?.trim() || '';
-        const tradeType = getDirectChildField(tradeTypeBlock, 'TRADETYPE_LIST')?.textContent?.trim() || '';
-        const contractType = getDirectChildField(contractTypeBlock, 'TYPE_LIST')?.textContent?.trim() || '';
+        const rawTradeTypeCategory = getDirectChildField(tradeTypeBlock, 'TRADETYPECAT_LIST')?.textContent?.trim() || '';
+        const rawTradeType = getDirectChildField(tradeTypeBlock, 'TRADETYPE_LIST')?.textContent?.trim() || '';
+        const rawContractType = getDirectChildField(contractTypeBlock, 'TYPE_LIST')?.textContent?.trim() || '';
 
         const durationVal = getDirectChildValue(optionsBlock, 'DURATION');
         const duration = readNumericFromValue(durationVal);
@@ -523,6 +620,25 @@ export const parseBotConfig = (xmlString: string): TParsedBotConfig => {
         const barrier = readNumericFromValue(barrierVal);
         const secondBarrierVal = getDirectChildValue(optionsBlock, 'SECONDBARRIEROFFSET');
         const secondBarrier = readNumericFromValue(secondBarrierVal);
+
+        const purchaseContracts = Array.from(
+            new Set(
+                allBlocks
+                    .filter(b => b.getAttribute('type') === 'purchase')
+                    .map(b => getDirectChildField(b, 'PURCHASE_LIST')?.textContent?.trim() || '')
+                    .filter(Boolean)
+            )
+        );
+
+        const inferred = inferTradeTypeFromXml(
+            rawTradeTypeCategory,
+            rawTradeType,
+            rawContractType,
+            purchaseContracts,
+            Boolean(predictionVal),
+            Boolean(barrierVal)
+        );
+        const { tradeTypeCategory, tradeType, contractType } = inferred;
 
         const amountVal = getDirectChildValue(optionsBlock, 'AMOUNT');
         const stakeSetters = findVarSetterValues(doc, MATCHERS.stake, 'stake');
@@ -648,7 +764,14 @@ export const applyBotConfigToXml = (
                     }
                 }
             }
-            if (values.prediction !== undefined && values.prediction !== '' && Number.isFinite(Number(values.prediction))) {
+            const ttCatalog = TRADE_TYPE_CATALOG.find(t => t.tradeType === values.tradeType);
+            const allowPrediction = Boolean(ttCatalog?.needsPrediction);
+            if (
+                allowPrediction &&
+                values.prediction !== undefined &&
+                values.prediction !== '' &&
+                Number.isFinite(Number(values.prediction))
+            ) {
                 const predVal = getDirectChildValue(optionsBlock, 'PREDICTION');
                 if (predVal) {
                     setNumericInValue(doc, predVal, values.prediction);
@@ -666,6 +789,10 @@ export const applyBotConfigToXml = (
                     newVal.appendChild(shadow);
                     optionsBlock.appendChild(newVal);
                 }
+            }
+            if (ttCatalog?.needsBarrier && values.barrier !== undefined && values.barrier !== '' && Number.isFinite(Number(values.barrier))) {
+                const bVal = getDirectChildValue(optionsBlock, 'BARRIEROFFSET');
+                if (bVal) setNumericInValue(doc, bVal, values.barrier);
             }
         }
 

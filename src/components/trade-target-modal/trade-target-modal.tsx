@@ -1,7 +1,7 @@
 import React from 'react';
 import classNames from 'classnames';
 import { observer as globalObserver } from '@/external/bot-skeleton';
-import { formatKes, useUsdKesRate } from '@/utils/usd-kes-rate';
+import { formatKes, useDisplayCurrency } from '@/utils/usd-kes-rate';
 import { localize } from '@deriv-com/translations';
 import './trade-target-modal.scss';
 
@@ -27,7 +27,7 @@ const CONFETTI_PIECES = Array.from({ length: 18 }, (_, i) => i);
 
 const TradeTargetModal = () => {
     const [result, setResult] = React.useState<TTradeTargetPayload | null>(null);
-    const { rate: usdKesRate } = useUsdKesRate();
+    const { displayCurrency, rate: usdKesRate } = useDisplayCurrency();
     const lastFiredRef = React.useRef<number>(0);
 
     React.useEffect(() => {
@@ -63,6 +63,7 @@ const TradeTargetModal = () => {
     const absAmount = Math.abs(profit);
     const sign = profit > 0 ? '+' : profit < 0 ? '-' : isTp ? '+' : '-';
     const isUsd = currency.toUpperCase() === 'USD';
+    const showKesPrimary = isUsd && displayCurrency === 'KES';
     const kesValue = isUsd ? absAmount * usdKesRate : null;
     const hasStats =
         typeof result.runs === 'number' ||
@@ -179,15 +180,40 @@ const TradeTargetModal = () => {
 
                 <div className='veldra-target-card__amount-box'>
                     <span className='veldra-target-card__amount-label'>
-                        {isTp ? localize('USD PRINTED') : localize('SESSION LOSS')}
+                        {isTp
+                            ? showKesPrimary
+                                ? localize('KES PRINTED')
+                                : localize('USD PRINTED')
+                            : localize('SESSION LOSS')}
                     </span>
                     <strong className='veldra-target-card__amount'>
-                        {sign}${absAmount.toFixed(2)} <span>{currency}</span>
+                        {showKesPrimary && kesValue !== null ? (
+                            <>
+                                {sign}
+                                {kesValue.toLocaleString('en-KE', {
+                                    minimumFractionDigits: 2,
+                                    maximumFractionDigits: 2,
+                                })}{' '}
+                                <span>KES</span>
+                            </>
+                        ) : (
+                            <>
+                                {sign}${absAmount.toFixed(2)} <span>{currency}</span>
+                            </>
+                        )}
                     </strong>
                     {kesValue !== null && (
                         <span className='veldra-target-card__kes'>
-                            ≈ {sign}
-                            {formatKes(kesValue)} <small>(@ {usdKesRate.toFixed(2)})</small>
+                            {showKesPrimary ? (
+                                <>
+                                    ≈ {sign}${absAmount.toFixed(2)} USD <small>(@ {usdKesRate.toFixed(2)})</small>
+                                </>
+                            ) : (
+                                <>
+                                    ≈ {sign}
+                                    {formatKes(kesValue)} <small>(@ {usdKesRate.toFixed(2)})</small>
+                                </>
+                            )}
                         </span>
                     )}
                 </div>

@@ -8,6 +8,7 @@ import { useApiBase } from '@/hooks/useApiBase';
 import { useStore } from '@/hooks/useStore';
 import { isDemoAccount } from '@/utils/account-helpers';
 import { MASKED_BALANCE, useBalanceVisibility } from '@/utils/balance-visibility';
+import { convertDisplayAmount, useDisplayCurrency } from '@/utils/usd-kes-rate';
 import { Localize, localize } from '@deriv-com/translations';
 import { TAccountSwitcher } from './common/types';
 import AccountInfoWrapper from './account-info-wrapper';
@@ -19,6 +20,7 @@ const AccountSwitcher = observer(({ activeAccount }: TAccountSwitcher) => {
     const { accountList, activeLoginid } = useApiBase();
     const { client, run_panel } = useStore() ?? {};
     const { isBalanceHidden, toggleBalanceVisibility } = useBalanceVisibility();
+    const { displayCurrency, rate: usdKesRate } = useDisplayCurrency();
 
     const is_bot_running = run_panel?.is_running || api_base.is_running;
     const isSingleAccount = !accountList || accountList.length <= 1;
@@ -57,19 +59,29 @@ const AccountSwitcher = observer(({ activeAccount }: TAccountSwitcher) => {
     const formattedAccounts = useMemo(() => {
         if (!accountList) return [];
         return accountList
-            .map(account => ({
-                loginid: account.loginid,
-                currency: account.currency,
-                balance: addComma(Number(account.balance ?? 0).toFixed(getDecimalPlaces(account.currency))),
-                isVirtual: isDemoAccount(account.loginid),
-                isActive: account.loginid === activeLoginid,
-            }))
+            .map(account => {
+                const converted = convertDisplayAmount(account.balance ?? 0, account.currency, displayCurrency, usdKesRate);
+                const decimals = converted.currency === 'KES' ? 2 : getDecimalPlaces(account.currency);
+                return {
+                    loginid: account.loginid,
+                    currency: account.currency,
+                    displayCode: converted.currency,
+                    balance: addComma(Number(converted.value).toFixed(decimals)),
+                    isVirtual: isDemoAccount(account.loginid),
+                    isActive: account.loginid === activeLoginid,
+                };
+            })
             .sort((a, b) => (a.isActive ? -1 : b.isActive ? 1 : 0));
-    }, [accountList, activeLoginid]);
+    }, [accountList, activeLoginid, displayCurrency, usdKesRate]);
 
     if (!activeAccount) return null;
 
     const { currency, isVirtual, balance } = activeAccount;
+    const activeConverted = convertDisplayAmount(balance ?? 0, currency, displayCurrency, usdKesRate);
+    const activeDisplayCode = activeConverted.currency;
+    const activeDisplayBalance = addComma(
+        Number(activeConverted.value).toFixed(activeDisplayCode === 'KES' ? 2 : getDecimalPlaces(currency))
+    );
     const showChevron = !isSingleAccount && !is_bot_running;
 
     return (
@@ -133,9 +145,9 @@ const AccountSwitcher = observer(({ activeAccount }: TAccountSwitcher) => {
                                     {!currency ? (
                                         <Localize i18n_default_text='No currency assigned' />
                                     ) : isBalanceHidden ? (
-                                        `${MASKED_BALANCE} ${getCurrencyDisplayCode(currency)}`
+                                        `${MASKED_BALANCE} ${getCurrencyDisplayCode(activeDisplayCode)}`
                                     ) : (
-                                        `${balance} ${getCurrencyDisplayCode(currency)}`
+                                        `${activeDisplayBalance} ${getCurrencyDisplayCode(activeDisplayCode)}`
                                     )}
                                 </p>
                                 {currency && (
@@ -218,9 +230,9 @@ const AccountSwitcher = observer(({ activeAccount }: TAccountSwitcher) => {
                             <Text size='xs' weight='bold' className='acc-dropdown__balance'>
                                 {account.currency ? (
                                     isBalanceHidden ? (
-                                        `${MASKED_BALANCE} ${getCurrencyDisplayCode(account.currency)}`
+                                        `${MASKED_BALANCE} ${getCurrencyDisplayCode(account.displayCode)}`
                                     ) : (
-                                        `${account.balance} ${getCurrencyDisplayCode(account.currency)}`
+                                        `${account.balance} ${getCurrencyDisplayCode(account.displayCode)}`
                                     )
                                 ) : (
                                     <Localize i18n_default_text='No currency assigned' />

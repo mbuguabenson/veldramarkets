@@ -6,6 +6,8 @@ import { botNotification } from '@/components/bot-notification/bot-notification'
 import { emitTradeTargetResult } from '@/components/trade-target-modal';
 import { DBOT_TABS } from '@/constants/bot-contents';
 import { MASKED_BALANCE, useBalanceVisibility } from '@/utils/balance-visibility';
+import { formatCountdown, getRealClockWindow, useRealClockWindow } from '@/utils/clock-window';
+import { formatDisplayMoney, useDisplayCurrency } from '@/utils/usd-kes-rate';
 import { contract_stages } from '@/constants/contract-stage';
 import { run_panel as run_panel_tabs } from '@/constants/run-panel';
 import { api_base, MessageTypes, observer as globalObserver } from '@/external/bot-skeleton';
@@ -209,11 +211,18 @@ const Terminal = observer(({ handleTabChange }: TTerminalProps) => {
     const { run_panel, transactions, journal, summary_card, client, blockly_store, save_modal } = useStore();
     const is_online = useNavigatorOnline();
     const { isBalanceHidden } = useBalanceVisibility();
+    const { displayCurrency, rate: usdKesRate } = useDisplayCurrency();
+    const showMoney = React.useCallback(
+        (amount: number | string, base = 'USD', signed = false) =>
+            formatDisplayMoney(amount, base, displayCurrency, usdKesRate, signed),
+        [displayCurrency, usdKesRate]
+    );
 
     const saved_settings = React.useMemo(() => readTerminalSettings(), []);
+    const initialViewTab: TViewTab = saved_settings?.view_tab === 'circles' ? 'circles' : 'runner';
 
     const [conn_status, setConnStatus] = React.useState(connectionStatus$.getValue());
-    const [view_tab, setViewTab] = React.useState<TViewTab>(saved_settings?.view_tab || 'runner');
+    const [view_tab, setViewTab] = React.useState<TViewTab>(initialViewTab);
     const [active_feed, setActiveFeed] = React.useState<TFeedTab>('feed');
     const [is_dragging, setIsDragging] = React.useState(false);
     const [is_uploading, setIsUploading] = React.useState(false);
@@ -275,6 +284,8 @@ const Terminal = observer(({ handleTabChange }: TTerminalProps) => {
     // Shared Hourly Targets, Advanced Guardrails & Always-Run reconnect
     const [target_per_hour, setTargetPerHour] = React.useState(saved_settings?.target_per_hour ?? '');
     const [window_minutes, setWindowMinutes] = React.useState(saved_settings?.window_minutes ?? '60');
+    const clockWin = useRealClockWindow(window_minutes);
+    const last_clock_key_ref = React.useRef(clockWin.windowKey);
     const [target_per_min, setTargetPerMin] = React.useState(saved_settings?.target_per_min ?? '');
     const [max_loss_streak, setMaxLossStreak] = React.useState(saved_settings?.max_loss_streak ?? '');
     const [cooldown_sec, setCooldownSec] = React.useState(saved_settings?.cooldown_sec ?? '1');
@@ -442,6 +453,7 @@ const Terminal = observer(({ handleTabChange }: TTerminalProps) => {
             setRawXml(xmlText);
             setStrategyName(fileName);
             setParsedMeta(meta);
+            const ttMeta = TRADE_TYPE_CATALOG.find(item => item.tradeType === meta.tradeType);
             setConfig(prev => ({
                 symbol: meta.symbol || prev.symbol || 'R_100',
                 tradeTypeCategory: meta.tradeTypeCategory || prev.tradeTypeCategory || 'digits',
@@ -453,7 +465,8 @@ const Terminal = observer(({ handleTabChange }: TTerminalProps) => {
                 martingale: meta.martingale || '',
                 duration: meta.duration || prev.duration || '1',
                 durationUnit: meta.durationUnit || 't',
-                prediction: meta.prediction !== '' ? meta.prediction : prev.prediction,
+                prediction: ttMeta?.needsPrediction ? (meta.prediction !== '' ? meta.prediction : prev.prediction) : '',
+                barrier: ttMeta?.needsBarrier ? (meta.barrier !== '' ? meta.barrier : prev.barrier || '') : '',
             }));
             setMarketIdx(0);
             setGuardNotice('');
@@ -632,29 +645,29 @@ const Terminal = observer(({ handleTabChange }: TTerminalProps) => {
 
     const pauseForWindow = React.useCallback(
         (reason: string, hitProfit: number) => {
-            const winMins = Math.max(1, Number(window_minutes) || 60);
-            const winMs = winMins * 60 * 1000;
-            const started = window_started_ref.current || Date.now();
-            const resumeAt = Math.max(started + winMs, Date.now() + 5000);
+            const winNow = getRealClockWindow(Date.now(), Number(window_minutes) || 60);
+            const resumeAt = winNow.endMs;
 
             window_paused_ref.current = true;
             window_resume_at_ref.current = resumeAt;
             setIsWindowPaused(true);
-            setPauseReason(reason);
-            setWindowRemainingSec(Math.ceil((resumeAt - Date.now()) / 1000));
+            setPauseReason(`${reason} (${winNow.startLabel}–${winNow.endLabel})`);
+            setWindowRemainingSec(winNow.remainingSec);
             setGuardNotice('');
 
             if (run_panel.is_running || run_panel.has_open_contract) {
                 run_panel.onStopButtonClick();
             }
             logTerm(
-                `${reason} — Window paused (${formatMoney(hitProfit, currency, true)}). Resumes in ${formatDuration(
-                    Math.ceil((resumeAt - Date.now()) / 1000)
-                )}.`,
+                `${reason} — Paused until real-clock window ${winNow.endLabel}:00 (${showMoney(
+                    hitProfit,
+                    currency,
+                    true
+                )}).`,
                 'ok'
             );
         },
-        [currency, logTerm, run_panel, window_minutes]
+        [currency, logTerm, run_panel, showMoney, window_minutes]
     );
 
     const launchInstantCard = React.useCallback(
@@ -748,41 +761,20 @@ const Terminal = observer(({ handleTabChange }: TTerminalProps) => {
 
     const handleStopClick = () => stopSafely('Bot stopped by user.', true);
 
-    // Target window countdown & auto-resume timer
+    // Real-clock aligned hourly target window rollover & auto-resume
     React.useEffect(() => {
-        const hasTarget = target_per_hour !== '' && Number(target_per_hour) > 0;
-        if ((!is_auto_armed && !is_window_paused) || (!hasTarget && !is_window_paused)) return;
-
-        const id = setInterval(() => {
-            const now = Date.now();
-            const winMs = Math.max(1, Number(window_minutes) || 60) * 60 * 1000;
-
-            if (window_paused_ref.current) {
-                const resumeAt = window_resume_at_ref.current || now;
-                const leftSec = Math.max(0, Math.ceil((resumeAt - now) / 1000));
-                setWindowRemainingSec(leftSec);
-                if (leftSec <= 0 && user_wants_running_ref.current && !switching_ref.current) {
-                    logTerm('Target window completed — resuming trading for next window!', 'ok');
-                    resumeNewWindow('Next Window');
-                }
-                return;
-            }
-
-            if (!window_started_ref.current) window_started_ref.current = now;
-            const leftMs = window_started_ref.current + winMs - now;
-            if (leftMs <= 0) {
-                window_started_ref.current = now;
-                window_profit_ref.current = 0;
-                setWindowProfit(0);
-                setWindowRemainingSec(Math.ceil(winMs / 1000));
-                logTerm(`Window (${window_minutes || 60}m) reset — tracking fresh target window.`, 'info');
-            } else {
-                setWindowRemainingSec(Math.ceil(leftMs / 1000));
-            }
-        }, 1000);
-
-        return () => clearInterval(id);
-    }, [is_auto_armed, is_window_paused, logTerm, resumeNewWindow, target_per_hour, window_minutes]);
+        setWindowRemainingSec(clockWin.remainingSec);
+        if (clockWin.windowKey === last_clock_key_ref.current) return;
+        last_clock_key_ref.current = clockWin.windowKey;
+        window_profit_ref.current = 0;
+        setWindowProfit(0);
+        if (window_paused_ref.current && user_wants_running_ref.current && !switching_ref.current) {
+            logTerm(`Real-clock window ${clockWin.startLabel}–${clockWin.endLabel} started — resuming!`, 'ok');
+            resumeNewWindow(`Clock ${clockWin.startLabel}–${clockWin.endLabel}`);
+        } else if (is_auto_armed) {
+            logTerm(`Real-clock window rolled to ${clockWin.startLabel}–${clockWin.endLabel} — window profit reset.`, 'info');
+        }
+    }, [clockWin.windowKey, clockWin.remainingSec, clockWin.startLabel, clockWin.endLabel, is_auto_armed, logTerm, resumeNewWindow]);
 
     // Always-Run auto-reconnect
     React.useEffect(() => {
@@ -856,13 +848,13 @@ const Terminal = observer(({ handleTabChange }: TTerminalProps) => {
         const mls = Number(max_loss_streak);
 
         if (config.takeProfit !== '' && Number.isFinite(tp) && tp > 0 && total_profit >= tp && !inst_queue_ref.current) {
-            stopSafely(`Take Profit reached (${formatMoney(total_profit, currency, true)}).`, true);
+            stopSafely(`Take Profit reached (${showMoney(total_profit, currency, true)}).`, true);
             emitTradeTargetResult({
                 type: 'tp',
                 profit: total_profit,
                 currency,
                 target: tp,
-                reason: `Take Profit target of ${formatMoney(tp, currency)} reached!`,
+                reason: `Take Profit target of ${showMoney(tp, currency)} reached!`,
                 runs: stats.number_of_runs,
                 wins: stats.won_contracts,
                 losses: stats.lost_contracts,
@@ -871,13 +863,13 @@ const Terminal = observer(({ handleTabChange }: TTerminalProps) => {
             return;
         }
         if (config.stopLoss !== '' && Number.isFinite(sl) && sl > 0 && total_profit <= -sl && !inst_queue_ref.current) {
-            stopSafely(`Stop Loss reached (${formatMoney(total_profit, currency, true)}).`, true);
+            stopSafely(`Stop Loss reached (${showMoney(total_profit, currency, true)}).`, true);
             emitTradeTargetResult({
                 type: 'sl',
                 profit: total_profit,
                 currency,
                 target: sl,
-                reason: `Stop Loss limit of ${formatMoney(sl, currency)} reached.`,
+                reason: `Stop Loss limit of ${showMoney(sl, currency)} reached.`,
                 runs: stats.number_of_runs,
                 wins: stats.won_contracts,
                 losses: stats.lost_contracts,
@@ -887,7 +879,7 @@ const Terminal = observer(({ handleTabChange }: TTerminalProps) => {
         }
         if (target_per_hour !== '' && Number.isFinite(tph) && tph > 0 && currentWindowProfit >= tph) {
             pauseForWindow(
-                `Target / ${window_minutes || 60}m reached (${formatMoney(currentWindowProfit, currency, true)} / ${formatMoney(tph, currency, true)})`,
+                `Target / ${window_minutes || 60}m reached (${showMoney(currentWindowProfit, currency, true)} / ${showMoney(tph, currency, true)})`,
                 currentWindowProfit
             );
             emitTradeTargetResult({
@@ -903,13 +895,13 @@ const Terminal = observer(({ handleTabChange }: TTerminalProps) => {
             return;
         }
         if (target_per_min !== '' && Number.isFinite(tpm) && tpm > 0 && profitMin >= tpm) {
-            stopSafely(`Per-Minute Target reached (${formatMoney(profitMin, currency, true)} / min).`, true);
+            stopSafely(`Per-Minute Target reached (${showMoney(profitMin, currency, true)} / min).`, true);
             emitTradeTargetResult({
                 type: 'tp',
                 profit: profitMin,
                 currency,
                 target: tpm,
-                reason: `Per-minute profit target of ${formatMoney(tpm, currency)} reached!`,
+                reason: `Per-minute profit target of ${showMoney(tpm, currency)} reached!`,
                 runs: stats.number_of_runs,
                 wins: stats.won_contracts,
                 losses: stats.lost_contracts,
@@ -1226,12 +1218,12 @@ const Terminal = observer(({ handleTabChange }: TTerminalProps) => {
                         </span>
                     )}
                     {always_run && <span className='bot-terminal__pill bot-terminal__pill--auto'>AUTO-RESUME</span>}
-                    {target_per_hour !== '' && Number(target_per_hour) > 0 && is_auto_armed && (
-                        <span className='bot-terminal__pill bot-terminal__pill--window'>
-                            {is_window_paused ? 'RESUME' : 'WIN'} {formatDuration(window_remaining_sec)} ·{' '}
-                            {formatMoney(window_profit, currency, true)}
-                        </span>
-                    )}
+                    <span className='bot-terminal__pill bot-terminal__pill--window'>
+                        {clockWin.nowLabel} · {clockWin.startLabel}–{clockWin.endLabel}
+                        {target_per_hour !== '' && Number(target_per_hour) > 0 && is_auto_armed
+                            ? ` · ${showMoney(window_profit, currency, true)}`
+                            : ''}
+                    </span>
                     <span className='bot-terminal__meta'>
                         {localize('Uptime')}: <strong>{formatDuration(elapsed_sec)}</strong>
                     </span>
@@ -1243,7 +1235,7 @@ const Terminal = observer(({ handleTabChange }: TTerminalProps) => {
                                 {client.is_virtual ? 'DEMO' : 'REAL'} · {client.loginid}
                             </span>
                             <strong className='bot-terminal__balance'>
-                                {isBalanceHidden ? `${MASKED_BALANCE} ${currency}` : formatMoney(client.balance, currency)}
+                                {isBalanceHidden ? `${MASKED_BALANCE} ${displayCurrency}` : showMoney(client.balance, currency)}
                             </strong>
                         </>
                     ) : (
@@ -1258,14 +1250,18 @@ const Terminal = observer(({ handleTabChange }: TTerminalProps) => {
                     <button type='button' className={classNames({ active: view_tab === 'runner' })} onClick={() => setViewTab('runner')}>
                         {localize('Runner & Configs')}
                     </button>
-                    <button type='button' className={classNames({ active: view_tab === 'instant' })} onClick={() => setViewTab('instant')}>
-                        {localize('Instant Strategy Builder')} ({enabledInstantCount})
-                    </button>
                     <button type='button' className={classNames({ active: view_tab === 'circles' })} onClick={() => setViewTab('circles')}>
                         {localize('Circles Analysis')}
                     </button>
                 </div>
                 <div className='bot-terminal__subnav-actions'>
+                    <button
+                        type='button'
+                        className='bot-terminal__link-btn'
+                        onClick={() => handleTabChange?.(DBOT_TABS.STRATEGY_BUILDER)}
+                    >
+                        {localize('Strategy Builder')} ↗
+                    </button>
                     <button type='button' className='bot-terminal__link-btn' onClick={() => handleEditInBuilder()}>
                         {localize('Edit in Bot Builder')}
                     </button>
@@ -1290,7 +1286,7 @@ const Terminal = observer(({ handleTabChange }: TTerminalProps) => {
                         <div>
                             <strong>{pause_reason || localize('Window target reached')}</strong>
                             <div className='bot-terminal__window-pause-sub'>
-                                {localize('Next window resumes in')} <strong>{formatDuration(window_remaining_sec)}</strong>
+                                {localize('Next real-clock window starts at')} <strong>{clockWin.endLabel}:00</strong> ({formatCountdown(clockWin.remainingSec)})
                             </div>
                         </div>
                     </div>
@@ -1825,10 +1821,18 @@ const Terminal = observer(({ handleTabChange }: TTerminalProps) => {
                                         ))}
                                     </select>
                                 </label>
-                                <label className='bot-terminal__field'>
-                                    <span>{localize('Prediction')} {parsed_meta?.detected.prediction && <em>XML</em>}</span>
-                                    <input type='number' min='0' max='9' step='1' placeholder='0–9' value={config.prediction} onChange={e => setConfig(prev => ({ ...prev, prediction: e.target.value }))} />
-                                </label>
+                                {selected_tt_item.needsPrediction && (
+                                    <label className='bot-terminal__field'>
+                                        <span>{localize('Prediction')} {parsed_meta?.detected.prediction && <em>XML</em>}</span>
+                                        <input type='number' min='0' max='9' step='1' placeholder='0–9' value={config.prediction} onChange={e => setConfig(prev => ({ ...prev, prediction: e.target.value }))} />
+                                    </label>
+                                )}
+                                {selected_tt_item.needsBarrier && (
+                                    <label className='bot-terminal__field'>
+                                        <span>{localize('Barrier')} {parsed_meta?.detected.barrier && <em>XML</em>}</span>
+                                        <input type='text' placeholder='+0.1' value={config.barrier || ''} onChange={e => setConfig(prev => ({ ...prev, barrier: e.target.value }))} />
+                                    </label>
+                                )}
                                 <label className='bot-terminal__field'>
                                     <span>{localize('Stake')} {parsed_meta?.detected.stake && <em>XML</em>}</span>
                                     <input type='number' min='0.35' step='0.01' placeholder='1.00' value={config.stake} onChange={e => setConfig(prev => ({ ...prev, stake: e.target.value }))} />
@@ -1865,7 +1869,7 @@ const Terminal = observer(({ handleTabChange }: TTerminalProps) => {
                                     <div className='bot-terminal__analysis-head'>
                                         <strong>{localize('Bot Analysis Summary')}</strong>
                                         <span className='bot-terminal__analysis-badge'>{parsed_meta.analysis.tradeTypeLabel}</span>
-                                        {(parsed_meta.prediction !== '' || config.prediction !== '') && (
+                                        {selected_tt_item.needsPrediction && (parsed_meta.prediction !== '' || config.prediction !== '') && (
                                             <span className='bot-terminal__analysis-badge bot-terminal__analysis-badge--pred'>
                                                 {localize('Pred')}: {config.prediction !== '' ? config.prediction : parsed_meta.prediction}
                                             </span>
@@ -1986,7 +1990,7 @@ const Terminal = observer(({ handleTabChange }: TTerminalProps) => {
                 <div className='bot-terminal__card'>
                     <span>{localize('Net Profit / Loss')}</span>
                     <strong className={classNames({ 'is-pos': total_profit > 0, 'is-neg': total_profit < 0 })}>
-                        {formatMoney(total_profit, currency, true)}
+                        {showMoney(total_profit, currency, true)}
                     </strong>
                 </div>
                 <div className='bot-terminal__card'>
@@ -2003,7 +2007,7 @@ const Terminal = observer(({ handleTabChange }: TTerminalProps) => {
                 </div>
                 <div className='bot-terminal__card'>
                     <span>{localize('Total Stake')}</span>
-                    <strong>{formatMoney(stats.total_stake, currency)}</strong>
+                    <strong>{showMoney(stats.total_stake, currency)}</strong>
                 </div>
             </section>
 
@@ -2013,11 +2017,11 @@ const Terminal = observer(({ handleTabChange }: TTerminalProps) => {
                     <div className='bot-terminal__open-contract-info'>
                         <span className='bot-terminal__open-badge'>{localize('OPEN')}</span>
                         <span>{open_contract.contract_type}</span>
-                        <span>{formatMoney(open_contract.buy_price, currency)}</span>
+                        <span>{showMoney(open_contract.buy_price, currency)}</span>
                         {open_contract.entry_spot && <span>Entry: {open_contract.entry_spot}</span>}
                         {open_contract.current_spot && <span>Spot: {open_contract.current_spot}</span>}
                         <strong className={classNames({ 'is-pos': open_profit > 0, 'is-neg': open_profit < 0 })}>
-                            {formatMoney(open_profit, currency, true)}
+                            {showMoney(open_profit, currency, true)}
                         </strong>
                     </div>
                     {open_contract.is_valid_to_sell && (
@@ -2073,9 +2077,9 @@ const Terminal = observer(({ handleTabChange }: TTerminalProps) => {
                                                 <td>{c.contract_type || '--'}</td>
                                                 <td>{c.entry_tick ?? '--'}</td>
                                                 <td>{c.exit_tick ?? '--'}</td>
-                                                <td>{Number(c.buy_price || 0).toFixed(2)}</td>
+                                                <td>{showMoney(c.buy_price || 0, currency)}</td>
                                                 <td className={classNames({ 'is-pos': pnl > 0, 'is-neg': pnl < 0 })}>
-                                                    {c.is_completed ? formatMoney(pnl, currency, true) : '--'}
+                                                    {c.is_completed ? showMoney(pnl, currency, true) : '--'}
                                                 </td>
                                                 <td className={pnl > 0 ? 'is-pos' : pnl < 0 ? 'is-neg' : ''}>
                                                     {c.is_completed ? (pnl > 0 ? 'WON' : 'LOST') : 'OPEN'}

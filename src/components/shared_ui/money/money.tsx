@@ -1,5 +1,6 @@
 import React from 'react';
 import { formatMoney, getCurrencyDisplayCode } from '@/components/shared';
+import { convertDisplayAmount, useDisplayCurrency } from '@/utils/usd-kes-rate';
 
 type TMoneyProps = {
     amount: number | string;
@@ -18,20 +19,28 @@ const Money = ({
     should_format = true,
     show_currency = false,
 }: Partial<TMoneyProps>) => {
+    const { displayCurrency, rate } = useDisplayCurrency();
+    const converted = convertDisplayAmount(amount, currency, displayCurrency, rate);
+    const displayValue = converted.value;
+    const displayCode = converted.currency;
+
     let sign = '';
-    if (Number(amount) && (Number(amount) < 0 || has_sign)) {
-        sign = Number(amount) > 0 ? '+' : '-';
+    if (Number(displayValue) && (Number(displayValue) < 0 || has_sign)) {
+        sign = Number(displayValue) > 0 ? '+' : '-';
     }
 
-    // if it's formatted already then don't make any changes unless we should remove extra -/+ signs
-    const value = has_sign || should_format ? Math.abs(Number(amount)) : amount;
-    const final_amount = should_format ? formatMoney(currency, value, true, 0, 0) : value;
+    const absVal = Math.abs(Number(displayValue));
+    const final_amount = should_format
+        ? displayCode === 'KES'
+            ? absVal.toLocaleString('en-KE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+            : formatMoney(displayCode, absVal, true, 0, 0)
+        : absVal;
 
     return (
         <React.Fragment>
             <span>{has_sign && sign}</span>
             <span data-testid='dt_span' className={className}>
-                {final_amount} {show_currency && getCurrencyDisplayCode(currency)}
+                {final_amount} {show_currency && getCurrencyDisplayCode(displayCode)}
             </span>
         </React.Fragment>
     );

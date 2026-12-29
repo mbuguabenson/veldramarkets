@@ -34,6 +34,7 @@ import {
     LabelPairedChartLineCaptionRegularIcon,
     LabelPairedObjectsColumnCaptionRegularIcon,
     LabelPairedPuzzlePieceTwoCaptionBoldIcon,
+    LabelPairedSlidersCaptionRegularIcon,
     LabelPairedWindowMaximizeCaptionRegularIcon,
 } from '@deriv/quill-icons/LabelPaired';
 import { Localize, localize } from '@deriv-com/translations';
@@ -46,6 +47,7 @@ import './main.scss';
 
 const ChartWrapper = lazy(() => import('../chart/chart-wrapper'));
 const Terminal = lazy(() => import('../terminal'));
+const StrategyBuilder = lazy(() => import('../strategy-builder'));
 
 const AppWrapper = observer(() => {
     const { connectionStatus } = useApiBase();
@@ -78,7 +80,7 @@ const AppWrapper = observer(() => {
     const { clear } = summary_card;
     const { DASHBOARD, BOT_BUILDER } = DBOT_TABS;
     const init_render = React.useRef(true);
-    const hash = ['dashboard', 'bot_builder', 'chart', 'terminal'];
+    const hash = ['dashboard', 'bot_builder', 'chart', 'terminal', 'strategy_builder'];
     const { isDesktop } = useDevice();
     const location = useLocation();
     const navigate = useNavigate();
@@ -144,7 +146,7 @@ const AppWrapper = observer(() => {
 
     React.useEffect(() => {
         const el_dashboard = document.getElementById('id-dbot-dashboard');
-        const el_terminal = document.getElementById('id-bot-terminal');
+        const el_end = document.getElementById('id-strategy-builder') || document.getElementById('id-bot-terminal');
 
         const observer_dashboard = new window.IntersectionObserver(
             ([entry]) => {
@@ -166,7 +168,7 @@ const AppWrapper = observer(() => {
             }
         );
         if (el_dashboard) observer_dashboard.observe(el_dashboard);
-        if (el_terminal) observer_terminal.observe(el_terminal);
+        if (el_end) observer_terminal.observe(el_end);
         return () => {
             observer_dashboard.disconnect();
             observer_terminal.disconnect();
@@ -435,6 +437,27 @@ const AppWrapper = observer(() => {
                                     fallback={<ChunkLoader message={localize('Please wait, loading terminal...')} />}
                                 >
                                     <Terminal handleTabChange={handleTabChange} />
+                                </Suspense>
+                            </div>
+                            <div
+                                label={
+                                    <>
+                                        <LabelPairedSlidersCaptionRegularIcon
+                                            height='24px'
+                                            width='24px'
+                                            fill='var(--text-general)'
+                                        />
+                                        <Localize i18n_default_text='Strategy Builder' />
+                                    </>
+                                }
+                                id='id-strategy-builder'
+                            >
+                                <Suspense
+                                    fallback={
+                                        <ChunkLoader message={localize('Please wait, loading strategy builder...')} />
+                                    }
+                                >
+                                    <StrategyBuilder handleTabChange={handleTabChange} />
                                 </Suspense>
                             </div>
                         </Tabs>
