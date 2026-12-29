@@ -3,11 +3,23 @@ import React from 'react';
 import classNames from 'classnames';
 import { observer } from 'mobx-react-lite';
 import { botNotification } from '@/components/bot-notification/bot-notification';
+import SmartEntryPanel from '@/components/smart-entry-panel';
 import { emitTradeTargetResult } from '@/components/trade-target-modal';
 import { DBOT_TABS } from '@/constants/bot-contents';
 import { MASKED_BALANCE, useBalanceVisibility } from '@/utils/balance-visibility';
 import { scanBestMarkets, TMarketScore } from '@/utils/best-market-scanner';
 import { formatCountdown, getRealClockWindow, useRealClockWindow } from '@/utils/clock-window';
+import { useLiveTickStream } from '@/utils/live-tick-stream';
+import { registerTabRunner, RUN_SYNC_EVENTS, setRunSyncStatus } from '@/utils/run-sync';
+import {
+    createEntryTracker,
+    evaluateSmartEntry,
+    loadSmartEntryConfig,
+    saveSmartEntryConfig,
+    shouldPauseEvenOddBurst,
+    SMART_ENTRY_STORAGE_KEYS,
+    TSmartEntryConfig,
+} from '@/utils/smart-entry-engine';
 import { formatDisplayMoney, useDisplayCurrency } from '@/utils/usd-kes-rate';
 import { contract_stages } from '@/constants/contract-stage';
 import { run_panel as run_panel_tabs } from '@/constants/run-panel';
@@ -313,7 +325,14 @@ const Terminal = observer(({ handleTabChange }: TTerminalProps) => {
     const [elapsed_sec, setElapsedSec] = React.useState(0);
     const [guard_notice, setGuardNotice] = React.useState('');
     const [is_auto_armed, setIsAutoArmed] = React.useState(false);
+    const [waiting_entry, setWaitingEntry] = React.useState(false);
+    const [smart_entry, setSmartEntry] = React.useState<TSmartEntryConfig>(() =>
+        loadSmartEntryConfig(SMART_ENTRY_STORAGE_KEYS.TERMINAL)
+    );
     const [term_logs, setTermLogs] = React.useState<{ id: string; time: string; text: string; tone: string }[]>([]);
+    const entry_tracker_ref = React.useRef(createEntryTracker());
+    const waiting_entry_ref = React.useRef(false);
+    waiting_entry_ref.current = waiting_entry;
 
     const file_input_ref = React.useRef<HTMLInputElement>(null);
     const user_wants_running_ref = React.useRef(false);
@@ -335,6 +354,20 @@ const Terminal = observer(({ handleTabChange }: TTerminalProps) => {
     inst_strategies_ref.current = instant_strategies;
     inst_queue_ref.current = inst_queue_mode;
     active_inst_ref.current = active_inst_id;
+
+    // Persist Smart Entry Trigger config
+    React.useEffect(() => {
+        saveSmartEntryConfig(SMART_ENTRY_STORAGE_KEYS.TERMINAL, smart_entry);
+    }, [smart_entry]);
+
+    const live_entry_stream = useLiveTickStream(
+        smart_entry.enabled && smart_entry.mode !== 'off' ? config.symbol : '',
+        Math.max(100, smart_entry.sampleWindow || 100)
+    );
+    const smart_entry_eval = React.useMemo(() => {
+        if (!smart_entry.enabled || smart_entry.mode === 'off') return null;
+        return evaluateSmartEntry(live_entry_stream.digits, smart_entry, entry_tracker_ref.current);
+    }, [live_entry_stream.digits, live_entry_stream.lastUpdatedAt, smart_entry]);
 
     // Persist instant strategies automatically
     React.useEffect(() => {
@@ -618,6 +651,9 @@ const Terminal = observer(({ handleTabChange }: TTerminalProps) => {
                 if (!user_wants_running_ref.current) return false;
 
                 logTerm(`${reason ? `${reason} → ` : ''}Running "${runName}" on ${mkt.display_name} [${mkt.symbol}]`, 'ok');
+                setWaitingEntry(false);
+                waiting_entry_ref.current = false;
+                setRunSyncStatus({ active: true, source: 'terminal', label: `${runName} · ${mkt.symbol}` });
                 await run_panel.onRunButtonClick();
                 return true;
             } catch (err) {
@@ -648,15 +684,33 @@ const Terminal = observer(({ handleTabChange }: TTerminalProps) => {
                 window_started_ref.current = null;
                 setPauseReason('');
                 setWindowRemainingSec(0);
+                setWaitingEntry(false);
+                waiting_entry_ref.current = false;
+                setRunSyncStatus({ active: false, source: null, label: '' });
             }
             if (run_panel.is_running || run_panel.has_open_contract) {
-                run_panel.onStopButtonClick();
+                run_panel.stopBot();
             }
             setGuardNotice(intentional ? reason : '');
             logTerm(reason, intentional ? 'warn' : 'info');
         },
         [logTerm, run_panel]
     );
+
+    // Sync with global Stop button
+    React.useEffect(() => {
+        const onStopAll = (reason?: string) => {
+            if (user_wants_running_ref.current || waiting_entry_ref.current) {
+                user_wants_running_ref.current = false;
+                setIsAutoArmed(false);
+                setWaitingEntry(false);
+                waiting_entry_ref.current = false;
+                setGuardNotice(reason || 'Stopped.');
+            }
+        };
+        globalObserver.register(RUN_SYNC_EVENTS.STOP_ALL, onStopAll);
+        return () => globalObserver.unregister(RUN_SYNC_EVENTS.STOP_ALL, onStopAll);
+    }, []);
 
     const pauseForWindow = React.useCallback(
         (reason: string, hitProfit: number) => {
@@ -671,8 +725,9 @@ const Terminal = observer(({ handleTabChange }: TTerminalProps) => {
             setGuardNotice('');
 
             if (run_panel.is_running || run_panel.has_open_contract) {
-                run_panel.onStopButtonClick();
+                run_panel.stopBot();
             }
+            setRunSyncStatus({ active: true, source: 'terminal', label: `Paused · Until ${winNow.endLabel}` });
             logTerm(
                 `${reason} — Paused until real-clock window ${winNow.endLabel}:00 (${showMoney(
                     hitProfit,
@@ -775,8 +830,49 @@ const Terminal = observer(({ handleTabChange }: TTerminalProps) => {
             const best = await scanAndPickBestMarket();
             if (best) targetMarket = best.market;
         }
+        if (smart_entry.enabled && smart_entry.mode !== 'off') {
+            setWaitingEntry(true);
+            waiting_entry_ref.current = true;
+            setRunSyncStatus({ active: true, source: 'terminal', label: `Waiting Entry · ${targetMarket.symbol}` });
+            logTerm(`Smart Entry armed on ${targetMarket.display_name} (${smart_entry.mode})...`, 'info');
+            return;
+        }
         await loadAndRun(targetMarket, auto_switch_best ? 'Best Market Start' : 'Start');
     };
+
+    // Launch immediately once Smart Entry Trigger hits READY
+    React.useEffect(() => {
+        if (!waiting_entry || !user_wants_running_ref.current || switching_ref.current || window_paused_ref.current) return;
+        if (!smart_entry.enabled || smart_entry.mode === 'off') {
+            setWaitingEntry(false);
+            return;
+        }
+        if (smart_entry_eval?.ready) {
+            if (smart_entry_eval.contractType || smart_entry_eval.tradePrediction !== null) {
+                setConfig(prev => ({
+                    ...prev,
+                    contractType: smart_entry_eval.contractType || prev.contractType,
+                    prediction:
+                        smart_entry_eval.tradePrediction !== null
+                            ? String(smart_entry_eval.tradePrediction)
+                            : prev.prediction,
+                }));
+            }
+            logTerm(`Smart Entry TRIGGERED: ${smart_entry_eval.reason}`, 'ok');
+            setWaitingEntry(false);
+            waiting_entry_ref.current = false;
+            loadAndRun(current_market, 'Smart Entry');
+        }
+    }, [waiting_entry, smart_entry, smart_entry_eval, current_market, loadAndRun, logTerm]);
+
+    // Register global Run/Stop button sync for Terminal tab
+    React.useEffect(() => {
+        return registerTabRunner(DBOT_TABS.TERMINAL, {
+            run: () => handleRunClick(),
+            stop: () => stopSafely('Stopped via Run Panel.', true),
+            isActive: () => user_wants_running_ref.current || waiting_entry_ref.current,
+        });
+    });
 
     const handleRunSingleInstant = async (card: TInstantStrategyCard) => {
         setInstQueueMode(false);
@@ -960,6 +1056,17 @@ const Terminal = observer(({ handleTabChange }: TTerminalProps) => {
                 onReset: () => run_panel.clearStat(),
             });
             return;
+        }
+
+        if (smart_entry.enabled && smart_entry.mode === 'even_odd_smart' && smart_entry.eoPauseOnOppAppear) {
+            if (shouldPauseEvenOddBurst(live_entry_stream.digits, smart_entry.eoTarget)) {
+                if (run_panel.is_running || run_panel.has_open_contract) run_panel.stopBot();
+                setWaitingEntry(true);
+                waiting_entry_ref.current = true;
+                setRunSyncStatus({ active: true, source: 'terminal', label: 'Paused · Re-analyzing' });
+                logTerm('Even/Odd burst paused: opposite digits appeared — re-analyzing...', 'warn');
+                return;
+            }
         }
 
         // Active multi-strategy burst rotation (after N consecutive runs, rotate to next enabled strategy)
@@ -2046,6 +2153,15 @@ const Terminal = observer(({ handleTabChange }: TTerminalProps) => {
                                     </label>
                                 </div>
                             )}
+
+                            {/* Optional Smart Entry Trigger Engine */}
+                            <SmartEntryPanel
+                                value={smart_entry}
+                                onChange={setSmartEntry}
+                                evaluation={smart_entry_eval}
+                                title={localize('Smart Entry Trigger (Optional)')}
+                                compact
+                            />
 
                             <div className='bot-terminal__actions'>
                                 {!run_panel.is_stop_button_visible && !is_auto_armed ? (

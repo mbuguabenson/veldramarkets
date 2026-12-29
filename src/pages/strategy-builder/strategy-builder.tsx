@@ -3,11 +3,11 @@ import React from 'react';
 import classNames from 'classnames';
 import { observer } from 'mobx-react-lite';
 import { botNotification } from '@/components/bot-notification/bot-notification';
+import SmartEntryPanel from '@/components/smart-entry-panel';
 import { emitTradeTargetResult } from '@/components/trade-target-modal';
-import DigitCirclesAnalysis from '../terminal/digit-circles-analysis';
 import { DBOT_TABS } from '@/constants/bot-contents';
 import { run_panel as run_panel_tabs } from '@/constants/run-panel';
-import { api_base } from '@/external/bot-skeleton';
+import { api_base, observer as globalObserver } from '@/external/bot-skeleton';
 import { save_types } from '@/external/bot-skeleton/constants';
 import { load } from '@/external/bot-skeleton/scratch/utils';
 import {
@@ -19,9 +19,19 @@ import { useStore } from '@/hooks/useStore';
 import { MASKED_BALANCE, useBalanceVisibility } from '@/utils/balance-visibility';
 import { scanBestMarkets, TMarketScore } from '@/utils/best-market-scanner';
 import { formatCountdown, getRealClockWindow, useRealClockWindow } from '@/utils/clock-window';
+import { useLiveTickStream } from '@/utils/live-tick-stream';
+import { registerTabRunner, RUN_SYNC_EVENTS, setRunSyncStatus } from '@/utils/run-sync';
+import {
+    createEntryTracker,
+    DEFAULT_SMART_ENTRY,
+    evaluateSmartEntry,
+    shouldPauseEvenOddBurst,
+    TSmartEntryConfig,
+} from '@/utils/smart-entry-engine';
 import { sendBotToTerminal } from '@/utils/terminal-bridge';
 import { formatDisplayMoney, useDisplayCurrency } from '@/utils/usd-kes-rate';
 import { localize } from '@deriv-com/translations';
+import DigitCirclesAnalysis from '../terminal/digit-circles-analysis';
 import {
     DEFAULT_VOLATILITY_MARKETS,
     downloadXmlFile,
@@ -66,6 +76,7 @@ type TInstantStrategyCard = {
     reanalyzePauseSec: number;
     logicOp?: 'AND' | 'OR';
     conditions: TInstantRuleClause[];
+    smartEntry?: TSmartEntryConfig;
 };
 
 const makeClause = (
@@ -170,6 +181,11 @@ const StrategyBuilder = observer(({ handleTabChange }: TStrategyBuilderProps) =>
     const [best_market_map, setBestMarketMap] = React.useState<Record<string, TMarketScore>>({});
     const [scanning_card_id, setScanningCardId] = React.useState<string | null>(null);
     const [live_tick, setLiveTick] = React.useState<{ quote: string; lastDigit: number } | null>(null);
+    const [waiting_entry_id, setWaitingEntryId] = React.useState<string | null>(null);
+    const entry_tracker_ref = React.useRef(createEntryTracker());
+    const waiting_entry_ref = React.useRef<string | null>(null);
+    const active_digits_ref = React.useRef<number[]>([]);
+    waiting_entry_ref.current = waiting_entry_id;
 
     const clockWin = useRealClockWindow(window_minutes);
 
@@ -348,7 +364,7 @@ const StrategyBuilder = observer(({ handleTabChange }: TStrategyBuilderProps) =>
 
             try {
                 if (run_panel.is_running || run_panel.has_open_contract) {
-                    run_panel.onStopButtonClick();
+                    run_panel.stopBot();
                     await waitForEngineIdle(5000);
                 }
                 if (!user_wants_running_ref.current) return false;
@@ -368,7 +384,10 @@ const StrategyBuilder = observer(({ handleTabChange }: TStrategyBuilderProps) =>
                 }
                 await sleep(250);
                 if (!user_wants_running_ref.current) return false;
+                setWaitingEntryId(null);
+                waiting_entry_ref.current = null;
                 setStatusNote(`${reason}: ${params.name} on ${params.market.display_name}`);
+                setRunSyncStatus({ active: true, source: 'strategy_builder', label: `${params.name} · ${params.market.symbol}` });
                 await run_panel.onRunButtonClick();
                 return true;
             } finally {
@@ -387,18 +406,45 @@ const StrategyBuilder = observer(({ handleTabChange }: TStrategyBuilderProps) =>
             queue_mode_ref.current = false;
             setActiveId(null);
             active_id_ref.current = null;
+            setWaitingEntryId(null);
+            waiting_entry_ref.current = null;
             burst_count_ref.current = 0;
             setBurstDone(0);
             window_paused_ref.current = false;
             setIsWindowPaused(false);
             setPauseReason('');
+            setRunSyncStatus({ active: false, source: null, label: '' });
             if (run_panel.is_running || run_panel.has_open_contract) {
-                run_panel.onStopButtonClick();
+                run_panel.stopBot();
             }
             setStatusNote(reason);
         },
         [run_panel]
     );
+
+    // Sync with global Stop button
+    React.useEffect(() => {
+        const onStopAll = (reason?: string) => {
+            if (user_wants_running_ref.current || active_id_ref.current || waiting_entry_ref.current) {
+                user_wants_running_ref.current = false;
+                setIsAutoArmed(false);
+                setQueueMode(false);
+                queue_mode_ref.current = false;
+                setActiveId(null);
+                active_id_ref.current = null;
+                setWaitingEntryId(null);
+                waiting_entry_ref.current = null;
+                burst_count_ref.current = 0;
+                setBurstDone(0);
+                window_paused_ref.current = false;
+                setIsWindowPaused(false);
+                setPauseReason('');
+                setStatusNote(reason || 'Stopped.');
+            }
+        };
+        globalObserver.register(RUN_SYNC_EVENTS.STOP_ALL, onStopAll);
+        return () => globalObserver.unregister(RUN_SYNC_EVENTS.STOP_ALL, onStopAll);
+    }, []);
 
     const resumeNextWindow = React.useCallback(
         async (reason = 'New clock window') => {
@@ -472,8 +518,30 @@ const StrategyBuilder = observer(({ handleTabChange }: TStrategyBuilderProps) =>
         setPauseReason('');
         run_panel.toggleDrawer(true);
         run_panel.setActiveTabIndex(run_panel_tabs.TRANSACTIONS);
-        await launchCard(enabled[0], singleCard ? 'Direct Run' : 'Multi-Strategy');
+
+        const first = enabled[0];
+        if (first.smartEntry?.enabled && first.smartEntry.mode !== 'off') {
+            setActiveId(first.id);
+            active_id_ref.current = first.id;
+            setFocusedCardId(first.id);
+            setWaitingEntryId(first.id);
+            waiting_entry_ref.current = first.id;
+            setStatusNote(`Waiting for smart entry on ${first.name} (${first.symbol})...`);
+            setRunSyncStatus({ active: true, source: 'strategy_builder', label: `Waiting Entry · ${first.name}` });
+            return;
+        }
+
+        await launchCard(first, singleCard ? 'Direct Run' : 'Multi-Strategy');
     };
+
+    // Register global Run/Stop button sync for Strategy Builder tab
+    React.useEffect(() => {
+        return registerTabRunner(DBOT_TABS.STRATEGY_BUILDER, {
+            run: () => armAndRun(),
+            stop: () => stopAll('Stopped via Run Panel.'),
+            isActive: () => user_wants_running_ref.current || Boolean(waiting_entry_ref.current),
+        });
+    });
 
     const currency = client.currency || 'USD';
     const stats = transactions.statistics;
@@ -522,8 +590,9 @@ const StrategyBuilder = observer(({ handleTabChange }: TStrategyBuilderProps) =>
                 )}) — pauses until ${winNow.endLabel}.`
             );
             if (run_panel.is_running || run_panel.has_open_contract) {
-                run_panel.onStopButtonClick();
+                run_panel.stopBot();
             }
+            setRunSyncStatus({ active: true, source: 'strategy_builder', label: `Paused · Until ${winNow.endLabel}` });
             emitTradeTargetResult({
                 type: 'tp',
                 profit: window_profit_ref.current,
@@ -574,10 +643,27 @@ const StrategyBuilder = observer(({ handleTabChange }: TStrategyBuilderProps) =>
             }
         }
 
+        // Pause immediately if Even/Odd excluded opposite digits appear during burst
+        if (
+            activeCardObj?.smartEntry?.enabled &&
+            activeCardObj.smartEntry.mode === 'even_odd_smart' &&
+            activeCardObj.smartEntry.eoPauseOnOppAppear &&
+            shouldPauseEvenOddBurst(active_digits_ref.current, activeCardObj.smartEntry.eoTarget)
+        ) {
+            if (run_panel.is_running || run_panel.has_open_contract) run_panel.stopBot();
+            burst_count_ref.current = 0;
+            setBurstDone(0);
+            setWaitingEntryId(activeCardObj.id);
+            waiting_entry_ref.current = activeCardObj.id;
+            setStatusNote(`Paused ${activeCardObj.name}: opposite digits appeared — re-analyzing...`);
+            setRunSyncStatus({ active: true, source: 'strategy_builder', label: `Paused · Re-analyzing` });
+            return;
+        }
+
         if (queue_mode_ref.current && rotate_after_burst && !switching_ref.current) {
             const enabled = strategies_ref.current.filter(s => s.enabled);
             const curCard = enabled.find(s => s.id === active_id_ref.current) || enabled[0];
-            const burstLimit = Math.max(1, curCard?.burstRuns || 3);
+            const burstLimit = Math.max(1, curCard?.smartEntry?.mode === 'even_odd_smart' ? curCard.smartEntry.eoMaxBurstRuns || 5 : curCard?.burstRuns || 3);
             if (enabled.length > 1 && burst_count_ref.current >= burstLimit) {
                 const curIdx = enabled.findIndex(s => s.id === curCard?.id);
                 const nextCard = enabled[(curIdx + 1) % enabled.length];
@@ -585,8 +671,18 @@ const StrategyBuilder = observer(({ handleTabChange }: TStrategyBuilderProps) =>
                 setStatusNote(
                     `Burst ${burstLimit}× complete on ${curCard.name} — pausing ${Math.round(pauseMs / 1000)}s → ${nextCard.name}`
                 );
+                if (run_panel.is_running || run_panel.has_open_contract) run_panel.stopBot();
                 setTimeout(() => {
-                    if (user_wants_running_ref.current && !switching_ref.current && !window_paused_ref.current) {
+                    if (!user_wants_running_ref.current || switching_ref.current || window_paused_ref.current) return;
+                    if (nextCard.smartEntry?.enabled && nextCard.smartEntry.mode !== 'off') {
+                        setActiveId(nextCard.id);
+                        active_id_ref.current = nextCard.id;
+                        setFocusedCardId(nextCard.id);
+                        setWaitingEntryId(nextCard.id);
+                        waiting_entry_ref.current = nextCard.id;
+                        setStatusNote(`Rotated → waiting smart entry on ${nextCard.name}`);
+                        setRunSyncStatus({ active: true, source: 'strategy_builder', label: `Waiting Entry · ${nextCard.name}` });
+                    } else {
                         launchCard(nextCard, 'Rotate');
                     }
                 }, pauseMs);
@@ -713,6 +809,39 @@ const StrategyBuilder = observer(({ handleTabChange }: TStrategyBuilderProps) =>
         strategies[0];
     const barsSymbol = barsCard?.symbol || 'R_100';
     const barsBarrier = Number.isFinite(Number(barsCard?.prediction)) ? Number(barsCard?.prediction) : 4;
+    const activeStreamSample = Math.max(100, barsCard?.smartEntry?.sampleWindow || 100);
+    const activeStream = useLiveTickStream(barsSymbol, activeStreamSample);
+    active_digits_ref.current = activeStream.digits;
+
+    const activeSmartEval = React.useMemo(() => {
+        if (!barsCard?.smartEntry?.enabled || barsCard.smartEntry.mode === 'off') return null;
+        return evaluateSmartEntry(activeStream.digits, barsCard.smartEntry, entry_tracker_ref.current);
+    }, [activeStream.digits, activeStream.lastUpdatedAt, barsCard?.smartEntry]);
+
+    // Auto-launch when waiting card's Smart Entry Trigger becomes READY
+    React.useEffect(() => {
+        if (!waiting_entry_id || !user_wants_running_ref.current || switching_ref.current || window_paused_ref.current) return;
+        const targetCard = strategies_ref.current.find(s => s.id === waiting_entry_id);
+        if (!targetCard?.smartEntry?.enabled || targetCard.smartEntry.mode === 'off') {
+            setWaitingEntryId(null);
+            return;
+        }
+        if (activeSmartEval?.ready && barsCard?.id === targetCard.id) {
+            const patchedCard: TInstantStrategyCard = {
+                ...targetCard,
+                contractType: activeSmartEval.contractType || targetCard.contractType,
+                prediction:
+                    activeSmartEval.tradePrediction !== null
+                        ? String(activeSmartEval.tradePrediction)
+                        : targetCard.prediction,
+                burstRuns: activeSmartEval.burstLimit || targetCard.burstRuns,
+            };
+            botNotification(localize('Entry triggered: {{r}}', { r: activeSmartEval.reason }));
+            setWaitingEntryId(null);
+            waiting_entry_ref.current = null;
+            launchCard(patchedCard, 'Smart Entry');
+        }
+    }, [waiting_entry_id, activeSmartEval, barsCard?.id, launchCard]);
 
     return (
         <div
@@ -970,7 +1099,10 @@ const StrategyBuilder = observer(({ handleTabChange }: TStrategyBuilderProps) =>
                                 />
                                 {isCardRunning && (
                                     <span className='sb-live-chip'>
-                                        <i /> BURST {Math.min(burst_done, card.burstRuns)}/{card.burstRuns}
+                                        <i />{' '}
+                                        {waiting_entry_id === card.id
+                                            ? localize('WAITING ENTRY')
+                                            : `BURST ${Math.min(burst_done, card.burstRuns)}/${card.burstRuns}`}
                                     </span>
                                 )}
                                 <div className='sb-card__head-actions'>
@@ -1275,6 +1407,18 @@ const StrategyBuilder = observer(({ handleTabChange }: TStrategyBuilderProps) =>
                                     <input type='number' min='1' max='60' value={card.reanalyzePauseSec} onChange={e => updateCard(card.id, { reanalyzePauseSec: Math.max(1, Number(e.target.value) || 1) })} />
                                 </label>
                             </div>
+
+                            {/* Smart Entry Trigger (Optional per strategy card) */}
+                            <SmartEntryPanel
+                                value={card.smartEntry || { ...DEFAULT_SMART_ENTRY }}
+                                onChange={nextCfg => {
+                                    setFocusedCardId(card.id);
+                                    updateCard(card.id, { smartEntry: nextCfg });
+                                }}
+                                evaluation={barsCard?.id === card.id ? activeSmartEval : null}
+                                title={localize('Smart Entry Trigger (Optional)')}
+                                compact
+                            />
 
                             {/* Card Actions */}
                             <div className='sb-card__foot'>

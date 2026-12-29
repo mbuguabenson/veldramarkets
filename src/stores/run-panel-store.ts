@@ -7,6 +7,7 @@ import { contract_stages, TContractStage } from '@/constants/contract-stage';
 import { run_panel } from '@/constants/run-panel';
 import { ErrorTypes, MessageTypes, observer, unrecoverable_errors } from '@/external/bot-skeleton';
 import { getSelectedTradeType } from '@/external/bot-skeleton/scratch/utils';
+import { broadcastStopAll } from '@/utils/run-sync';
 import { handleBackendError, isBackendError } from '@/utils/error-handler';
 // import { journalError, switch_account_notification } from '@/utils/bot-notifications';
 import GTM from '@/utils/gtm';
@@ -225,6 +226,7 @@ export default class RunPanelStore {
             this.showStopMultiplierContractDialog();
         } else {
             this.stopBot();
+            broadcastStopAll('Bot stopped.');
         }
     };
 
@@ -239,6 +241,7 @@ export default class RunPanelStore {
         } else {
             this.stopBot();
             summary_card.clear();
+            broadcastStopAll('Bot stopped.');
             this.setShowBotStopMessage(true);
         }
     };

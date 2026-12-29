@@ -1,7 +1,9 @@
 import classNames from 'classnames';
 import { observer } from 'mobx-react-lite';
 import { botNotification } from '@/components/bot-notification/bot-notification';
+import { BOT_BUILDER_ENTRY_TOGGLE_EVENT } from '@/components/bot-builder-entry-trigger/bot-builder-entry-trigger';
 import { DBOT_TABS } from '@/constants/bot-contents';
+import { observer as globalObserver } from '@/external/bot-skeleton';
 import { useStore } from '@/hooks/useStore';
 import { sendBotToTerminal } from '@/utils/terminal-bridge';
 import {
@@ -15,6 +17,7 @@ import {
     LabelPairedMagnifyingGlassMinusMdRegularIcon,
     LabelPairedMagnifyingGlassPlusMdRegularIcon,
     LabelPairedObjectsAlignLeftMdRegularIcon,
+    LabelPairedSlidersMdRegularIcon,
     LabelPairedWindowMaximizeMdRegularIcon,
 } from '@deriv/quill-icons/LabelPaired';
 import { localize } from '@deriv-com/translations';
@@ -196,6 +199,19 @@ const WorkspaceGroup = observer(() => {
                     }
                 />
                 <div className='vertical-divider' />
+                <ToolbarIcon
+                    popover_message={localize('Smart Entry Trigger (Optional)')}
+                    icon={
+                        <span
+                            id='db-toolbar__entry-trigger-button'
+                            className='toolbar__icon'
+                            onClick={() => globalObserver.emit(BOT_BUILDER_ENTRY_TOGGLE_EVENT)}
+                            data-testid='dt_toolbar_entry_trigger_button'
+                        >
+                            <LabelPairedSlidersMdRegularIcon />
+                        </span>
+                    }
+                />
                 <ToolbarIcon
                     popover_message={localize('Import this bot to Terminal')}
                     icon={

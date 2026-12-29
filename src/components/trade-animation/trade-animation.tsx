@@ -4,7 +4,15 @@ import { observer } from 'mobx-react-lite';
 import ContractResultOverlay from '@/components/contract-result-overlay';
 import { DBOT_TABS } from '@/constants/bot-contents';
 import { contract_stages } from '@/constants/contract-stage';
+import { observer as globalObserver } from '@/external/bot-skeleton';
 import { useStore } from '@/hooks/useStore';
+import {
+    broadcastStopAll,
+    getRunSyncStatus,
+    getTabRunner,
+    RUN_SYNC_EVENTS,
+    TRunSyncStatus,
+} from '@/utils/run-sync';
 import { LabelPairedPlayLgFillIcon, LabelPairedSquareLgFillIcon } from '@deriv/quill-icons/LabelPaired';
 import { Localize, localize } from '@deriv-com/translations';
 import { useDevice } from '@deriv-com/ui';
@@ -31,7 +39,16 @@ const TradeAnimation = observer(({ className, should_show_overlay }: TTradeAnima
     const { contract_stage, is_stop_button_visible, is_stop_button_disabled, onRunButtonClick, onStopBotClick } =
         run_panel;
     const [shouldDisable, setShouldDisable] = React.useState(false);
+    const [syncStatus, setSyncStatus] = React.useState<TRunSyncStatus>(() => getRunSyncStatus());
     const is_unavailable_for_payment_agent = false;
+
+    React.useEffect(() => {
+        const handleSync = (status: TRunSyncStatus) => {
+            if (status) setSyncStatus({ ...status });
+        };
+        globalObserver.register(RUN_SYNC_EVENTS.STATUS_CHANGED, handleSync);
+        return () => globalObserver.unregister(RUN_SYNC_EVENTS.STATUS_CHANGED, handleSync);
+    }, []);
 
     // Get the load_modal store to monitor strategy deletions
     const { load_modal } = useStore();
@@ -98,23 +115,27 @@ const TradeAnimation = observer(({ className, should_show_overlay }: TTradeAnima
         }
     }
 
+    const effectiveStopVisible = is_stop_button_visible || syncStatus.active;
+
     // Check if there are no active or saved bots
     const has_no_bots = !has_active_bot && !has_saved_bots;
     const is_bot_builder_tab = active_tab === DBOT_TABS.BOT_BUILDER;
+    const is_custom_runner_tab =
+        active_tab === DBOT_TABS.TERMINAL || active_tab === DBOT_TABS.STRATEGY_BUILDER;
 
     // Disable the RUN button if:
-    // 1. There are no active or saved bots AND the user is not in the bot builder tab
-    const should_disable_run = has_no_bots && !is_bot_builder_tab;
+    // 1. There are no active or saved bots AND the user is not in Bot Builder / Terminal / Strategy Builder
+    const should_disable_run = has_no_bots && !is_bot_builder_tab && !is_custom_runner_tab;
 
-    const is_disabled = is_stop_button_visible ? false : shouldDisable || should_disable_run;
+    const is_disabled = effectiveStopVisible ? false : shouldDisable || should_disable_run;
 
     // Show the tooltip when:
-    // 1. The user is NOT in the bot builder tab, AND
+    // 1. The user is NOT in Bot Builder / Terminal / Strategy Builder, AND
     // 2. There are no bots
-    const should_show_tooltip = !is_stop_button_visible && !is_bot_builder_tab && has_no_bots;
+    const should_show_tooltip = !effectiveStopVisible && !is_bot_builder_tab && !is_custom_runner_tab && has_no_bots;
 
     const button_props = React.useMemo(() => {
-        if (is_stop_button_visible && !is_stop_button_disabled) {
+        if (effectiveStopVisible && (!is_stop_button_disabled || syncStatus.active)) {
             return {
                 id: 'db-animation__stop-button',
                 class: 'animation__stop-button',
@@ -128,7 +149,7 @@ const TradeAnimation = observer(({ className, should_show_overlay }: TTradeAnima
             text: <Localize i18n_default_text='Run' />,
             icon: <LabelPairedPlayLgFillIcon fill='#fff' />,
         };
-    }, [is_stop_button_visible, is_stop_button_disabled]);
+    }, [effectiveStopVisible, is_stop_button_disabled, syncStatus.active]);
     const show_overlay = should_show_overlay && is_contract_completed;
 
     // Fix TypeScript error by ensuring active_tab is a number
@@ -200,13 +221,21 @@ const TradeAnimation = observer(({ className, should_show_overlay }: TTradeAnima
                     icon={button_props.icon}
                     onClick={() => {
                         setShouldDisable(true);
-                        if (is_stop_button_visible) {
-                            onStopBotClick();
+                        if (effectiveStopVisible) {
+                            const activeRunner = typeof active_tab === 'number' ? getTabRunner(active_tab) : undefined;
+                            activeRunner?.stop?.();
+                            broadcastStopAll('Stopped via Run Panel.');
+                            if (is_stop_button_visible) {
+                                onStopBotClick();
+                            }
+                            return;
+                        }
+                        const tabRunner = typeof active_tab === 'number' ? getTabRunner(active_tab) : undefined;
+                        if (tabRunner) {
+                            tabRunner.run();
                             return;
                         }
                         onRunButtonClick();
-                        /* [AI] - Analytics event tracking removed - see migrate-docs/MONITORING_PACKAGES.md for re-implementation guide */
-                        /* [/AI] */
                     }}
                     has_effect
                     {...(is_stop_button_visible || !is_unavailable_for_payment_agent
@@ -225,7 +254,11 @@ const TradeAnimation = observer(({ className, should_show_overlay }: TTradeAnima
             >
                 {show_overlay && <ContractResultOverlay profit={profit} />}
                 <span className='animation__text'>
-                    <ContractStageText contract_stage={contract_stage} />
+                    {syncStatus.active && syncStatus.label ? (
+                        syncStatus.label
+                    ) : (
+                        <ContractStageText contract_stage={contract_stage} />
+                    )}
                 </span>
                 <div className='animation__progress'>
                     <div className='animation__progress-line'>

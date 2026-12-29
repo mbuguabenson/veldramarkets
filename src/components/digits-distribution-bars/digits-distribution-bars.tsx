@@ -1,8 +1,7 @@
 // @ts-nocheck — integrates with vendored Deriv WebSocket instance
 import React from 'react';
 import classNames from 'classnames';
-import { api_base } from '@/external/bot-skeleton';
-import { onApiMessage, onConnectionRestored } from '@/external/bot-skeleton/services/api/connection-bus';
+import { useLiveTickStream } from '@/utils/live-tick-stream';
 import { localize } from '@deriv-com/translations';
 import './digits-distribution-bars.scss';
 
@@ -37,13 +36,8 @@ const DigitsDistributionBars = ({
 }: TDigitsDistributionBarsProps) => {
     const isControlled = Array.isArray(externalDigits);
     const [sampleSize, setSampleSize] = React.useState(initialSampleSize);
-    const [internalDigits, setInternalDigits] = React.useState<number[]>([]);
-    const [internalSpot, setInternalSpot] = React.useState<string>('--');
     const [internalBarrier, setInternalBarrier] = React.useState<number>(externalBarrier ?? 4);
-    const [isLoading, setIsLoading] = React.useState(false);
-
-    const pipSizeRef = React.useRef<number>(2);
-    const subIdRef = React.useRef<string | null>(null);
+    const stream = useLiveTickStream(isControlled ? '' : symbol, sampleSize);
 
     React.useEffect(() => {
         if (typeof externalBarrier === 'number') {
@@ -51,98 +45,9 @@ const DigitsDistributionBars = ({
         }
     }, [externalBarrier]);
 
-    React.useEffect(() => {
-        if (isControlled || !symbol) return;
-        let cancelled = false;
-
-        const map = (api_base as { pip_sizes?: Record<string, number> })?.pip_sizes;
-        pipSizeRef.current = typeof map?.[symbol] === 'number' ? map[symbol] : 2;
-        setIsLoading(true);
-
-        const sub = onApiMessage(({ data }) => {
-            if (cancelled || !data || data.msg_type !== 'tick' || !data.tick) return;
-            if (data.tick.symbol !== symbol) return;
-            const quote = Number(data.tick.quote);
-            if (!Number.isFinite(quote)) return;
-            if (typeof data.tick.pip_size === 'number') pipSizeRef.current = data.tick.pip_size;
-            subIdRef.current = data.tick.id || subIdRef.current;
-            setInternalSpot(quote.toFixed(pipSizeRef.current));
-            const digit = getLastDigit(quote, pipSizeRef.current);
-            setInternalDigits(prev => [...prev.slice(-(sampleSize - 1)), digit]);
-        });
-
-        const loadHistory = async () => {
-            if (!api_base.api || api_base.api.connection?.readyState !== 1) {
-                setIsLoading(false);
-                return;
-            }
-            try {
-                const res = await api_base.api.send({
-                    ticks_history: symbol,
-                    count: sampleSize,
-                    end: 'latest',
-                    style: 'ticks',
-                    subscribe: 1,
-                });
-                if (cancelled) return;
-                if (res?.subscription?.id) subIdRef.current = res.subscription.id;
-                if (typeof res?.pip_size === 'number') pipSizeRef.current = res.pip_size;
-                const prices: number[] = Array.isArray(res?.history?.prices)
-                    ? res.history.prices.map((p: unknown) => Number(p)).filter(Number.isFinite)
-                    : [];
-                setInternalDigits(prices.map(p => getLastDigit(p, pipSizeRef.current)));
-                if (prices.length > 0) {
-                    setInternalSpot(prices[prices.length - 1].toFixed(pipSizeRef.current));
-                }
-            } catch (err) {
-                if (!cancelled && err?.error?.code === 'AlreadySubscribed') {
-                    try {
-                        const hist = await api_base.api.send({
-                            ticks_history: symbol,
-                            count: sampleSize,
-                            end: 'latest',
-                            style: 'ticks',
-                        });
-                        const prices: number[] = Array.isArray(hist?.history?.prices)
-                            ? hist.history.prices.map((p: unknown) => Number(p)).filter(Number.isFinite)
-                            : [];
-                        if (!cancelled) {
-                            setInternalDigits(prices.map(p => getLastDigit(p, pipSizeRef.current)));
-                            if (prices.length > 0) {
-                                setInternalSpot(prices[prices.length - 1].toFixed(pipSizeRef.current));
-                            }
-                        }
-                    } catch {
-                        // ignore
-                    }
-                }
-            } finally {
-                if (!cancelled) setIsLoading(false);
-            }
-        };
-
-        loadHistory();
-        const restoreSub = onConnectionRestored(() => {
-            if (!cancelled) {
-                subIdRef.current = null;
-                loadHistory();
-            }
-        });
-
-        return () => {
-            cancelled = true;
-            sub?.unsubscribe?.();
-            restoreSub?.unsubscribe?.();
-            if (subIdRef.current && api_base.api?.connection?.readyState === 1) {
-                const forgetId = subIdRef.current;
-                subIdRef.current = null;
-                Promise.resolve(api_base.api.send({ forget: forgetId })).catch(() => {});
-            }
-        };
-    }, [isControlled, symbol, sampleSize]);
-
-    const digits = isControlled ? externalDigits : internalDigits;
-    const spot = externalSpot ?? internalSpot;
+    const digits = isControlled ? externalDigits : stream.digits.slice(-sampleSize);
+    const spot = externalSpot ?? stream.lastQuote;
+    const isLoading = isControlled ? false : stream.isLoading;
     const barrier = typeof externalBarrier === 'number' ? externalBarrier : internalBarrier;
     const total = digits.length || 1;
 

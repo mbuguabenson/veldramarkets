@@ -1,9 +1,8 @@
 // @ts-nocheck — integrates with existing vendored Deriv API socket
 import React from 'react';
 import classNames from 'classnames';
-import { api_base } from '@/external/bot-skeleton';
+import { useLiveTickStream } from '@/utils/live-tick-stream';
 import DigitsDistributionBars from '@/components/digits-distribution-bars';
-import { onApiMessage, onConnectionRestored } from '@/external/bot-skeleton/services/api/connection-bus';
 import { localize } from '@deriv-com/translations';
 
 type TDigitCirclesProps = {
@@ -42,16 +41,20 @@ const DigitCirclesAnalysis = ({
             : 4;
     });
     const [show_bars, setShowBars] = React.useState(showBarsDefault);
-    const [digits, setDigits] = React.useState<number[]>([]);
-    const [last_quote, setLastQuote] = React.useState<string>('--');
-    const [rise_fall, setRiseFall] = React.useState<{ rise: number; fall: number }>({ rise: 0, fall: 0 });
-    const [is_loading, setIsLoading] = React.useState(false);
-    const [error_msg, setErrorMsg] = React.useState('');
-    const pip_size_ref = React.useRef<number>(2);
-    const prev_quote_ref = React.useRef<number | null>(null);
-    const sub_id_ref = React.useRef<string | null>(null);
+    const stream = useLiveTickStream(symbol, sample_size);
+    const digits = React.useMemo(() => stream.digits.slice(-sample_size), [stream.digits, sample_size]);
+    const last_quote = stream.lastQuote;
+    const rise_fall = React.useMemo(() => ({ rise: stream.rise, fall: stream.fall }), [stream.rise, stream.fall]);
+    const is_loading = stream.isLoading;
+    const error_msg = stream.error;
     const on_tick_ref = React.useRef(onTickUpdate);
     on_tick_ref.current = onTickUpdate;
+
+    React.useEffect(() => {
+        if (stream.lastDigit !== null && stream.lastQuote !== '--') {
+            on_tick_ref.current?.({ quote: stream.lastQuote, lastDigit: stream.lastDigit });
+        }
+    }, [stream.lastUpdatedAt, stream.lastQuote, stream.lastDigit]);
 
     React.useEffect(() => {
         if (selectedPrediction === undefined || selectedPrediction === '') return;
@@ -60,137 +63,6 @@ const DigitCirclesAnalysis = ({
             setBarrier(Math.max(0, Math.min(9, Math.floor(p))));
         }
     }, [selectedPrediction]);
-
-    React.useEffect(() => {
-        if (!symbol) return;
-        let cancelled = false;
-
-        const map = (api_base as { pip_sizes?: Record<string, number> })?.pip_sizes;
-        pip_size_ref.current = typeof map?.[symbol] === 'number' ? map[symbol] : 2;
-
-        setIsLoading(true);
-        setErrorMsg('');
-
-        const sub = onApiMessage(({ data }) => {
-            if (cancelled || !data || data.msg_type !== 'tick' || !data.tick) return;
-            if (data.tick.symbol !== symbol) return;
-            const quote = Number(data.tick.quote);
-            if (!Number.isFinite(quote)) return;
-            if (typeof data.tick.pip_size === 'number') {
-                pip_size_ref.current = data.tick.pip_size;
-            }
-            sub_id_ref.current = data.tick.id || sub_id_ref.current;
-            const digit = getLastDigit(quote, pip_size_ref.current);
-            const quoteStr = quote.toFixed(pip_size_ref.current);
-            setLastQuote(quoteStr);
-            on_tick_ref.current?.({ quote: quoteStr, lastDigit: digit });
-
-            if (prev_quote_ref.current !== null && quote !== prev_quote_ref.current) {
-                const up = quote > prev_quote_ref.current;
-                setRiseFall(prev => ({
-                    rise: prev.rise + (up ? 1 : 0),
-                    fall: prev.fall + (!up ? 1 : 0),
-                }));
-            }
-            prev_quote_ref.current = quote;
-
-            setDigits(prev => [...prev.slice(-(sample_size - 1)), digit]);
-        });
-
-        const loadHistory = async () => {
-            if (!api_base.api || api_base.api.connection?.readyState !== 1) {
-                setErrorMsg(localize('Connect to Deriv to stream live digit ticks.'));
-                setIsLoading(false);
-                return;
-            }
-            try {
-                const res = await api_base.api.send({
-                    ticks_history: symbol,
-                    count: sample_size,
-                    end: 'latest',
-                    style: 'ticks',
-                    subscribe: 1,
-                });
-                if (cancelled) return;
-                if (res?.subscription?.id) {
-                    sub_id_ref.current = res.subscription.id;
-                }
-                const prices: number[] = Array.isArray(res?.history?.prices)
-                    ? res.history.prices.map((p: unknown) => Number(p)).filter(Number.isFinite)
-                    : [];
-                if (typeof res?.pip_size === 'number') {
-                    pip_size_ref.current = res.pip_size;
-                }
-                const list = prices.map(p => getLastDigit(p, pip_size_ref.current));
-                setDigits(list);
-                if (prices.length > 0) {
-                    const last = prices[prices.length - 1];
-                    prev_quote_ref.current = last;
-                    const quoteStr = last.toFixed(pip_size_ref.current);
-                    setLastQuote(quoteStr);
-                    on_tick_ref.current?.({ quote: quoteStr, lastDigit: getLastDigit(last, pip_size_ref.current) });
-                }
-                let r = 0;
-                let f = 0;
-                for (let i = 1; i < prices.length; i++) {
-                    if (prices[i] > prices[i - 1]) r++;
-                    else if (prices[i] < prices[i - 1]) f++;
-                }
-                setRiseFall({ rise: r, fall: f });
-            } catch (err) {
-                if (!cancelled) {
-                    const code = err?.error?.code || '';
-                    if (code === 'AlreadySubscribed') {
-                        // Stream is already active; try one-shot history without subscribe
-                        try {
-                            const hist = await api_base.api.send({
-                                ticks_history: symbol,
-                                count: sample_size,
-                                end: 'latest',
-                                style: 'ticks',
-                            });
-                            const prices: number[] = Array.isArray(hist?.history?.prices)
-                                ? hist.history.prices.map((p: unknown) => Number(p)).filter(Number.isFinite)
-                                : [];
-                            if (!cancelled) {
-                                setDigits(prices.map(p => getLastDigit(p, pip_size_ref.current)));
-                                if (prices.length > 0) {
-                                    prev_quote_ref.current = prices[prices.length - 1];
-                                    setLastQuote(prices[prices.length - 1].toFixed(pip_size_ref.current));
-                                }
-                            }
-                        } catch {
-                            // keep quiet
-                        }
-                    } else {
-                        setErrorMsg(err?.error?.message || localize('Waiting for live ticks...'));
-                    }
-                }
-            } finally {
-                if (!cancelled) setIsLoading(false);
-            }
-        };
-
-        loadHistory();
-
-        const restoreSub = onConnectionRestored(() => {
-            if (!cancelled) {
-                sub_id_ref.current = null;
-                loadHistory();
-            }
-        });
-
-        return () => {
-            cancelled = true;
-            sub?.unsubscribe?.();
-            restoreSub?.unsubscribe?.();
-            if (sub_id_ref.current && api_base.api?.connection?.readyState === 1) {
-                const forgetId = sub_id_ref.current;
-                sub_id_ref.current = null;
-                Promise.resolve(api_base.api.send({ forget: forgetId })).catch(() => {});
-            }
-        };
-    }, [symbol, sample_size]);
 
     const total = digits.length || 1;
     const counts = React.useMemo(() => {
