@@ -287,7 +287,11 @@ const Terminal = observer(({ handleTabChange }: TTerminalProps) => {
 
     // Shared Hourly Targets, Advanced Guardrails & Always-Run reconnect
     const [hourly_target_enabled, setHourlyTargetEnabled] = React.useState(
-        typeof saved_settings?.hourly_target_enabled === 'boolean' ? saved_settings.hourly_target_enabled : false
+        typeof saved_settings?.hourly_target_enabled === 'boolean'
+            ? saved_settings.hourly_target_enabled
+            : saved_settings?.target_per_hour
+              ? Number(saved_settings.target_per_hour) > 0
+              : true
     );
     const [target_per_hour, setTargetPerHour] = React.useState(saved_settings?.target_per_hour ?? '');
     const [window_minutes, setWindowMinutes] = React.useState(saved_settings?.window_minutes ?? '60');
@@ -1267,9 +1271,11 @@ const Terminal = observer(({ handleTabChange }: TTerminalProps) => {
                     {always_run && <span className='bot-terminal__pill bot-terminal__pill--auto'>AUTO-RESUME</span>}
                     <span className='bot-terminal__pill bot-terminal__pill--window'>
                         {clockWin.nowLabel} · {clockWin.startLabel}–{clockWin.endLabel}
-                        {target_per_hour !== '' && Number(target_per_hour) > 0 && is_auto_armed
-                            ? ` · ${showMoney(window_profit, currency, true)}`
-                            : ''}
+                        {hourly_target_enabled
+                            ? target_per_hour !== '' && Number(target_per_hour) > 0
+                                ? ` · ${showMoney(window_profit, currency, true)} / ${showMoney(target_per_hour, currency)}`
+                                : ' · HOURLY ON'
+                            : ' · HOURLY OFF'}
                     </span>
                     <span className='bot-terminal__meta'>
                         {localize('Uptime')}: <strong>{formatDuration(elapsed_sec)}</strong>
@@ -1983,8 +1989,18 @@ const Terminal = observer(({ handleTabChange }: TTerminalProps) => {
                                     </select>
                                 )}
                                 <label className='bot-terminal__toggle'>
-                                    <input type='checkbox' checked={hourly_target_enabled} onChange={e => setHourlyTargetEnabled(e.target.checked)} />
-                                    <span>{localize('Hourly Targets')}</span>
+                                    <input
+                                        type='checkbox'
+                                        checked={hourly_target_enabled}
+                                        onChange={e => {
+                                            const checked = e.target.checked;
+                                            setHourlyTargetEnabled(checked);
+                                            if (checked) setShowAdvanced(true);
+                                        }}
+                                    />
+                                    <span>
+                                        {localize('Hourly Targets')} ({hourly_target_enabled ? 'ON' : 'OFF'})
+                                    </span>
                                 </label>
                                 <label className='bot-terminal__toggle'>
                                     <input type='checkbox' checked={always_run} onChange={e => setAlwaysRun(e.target.checked)} />
@@ -1999,11 +2015,22 @@ const Terminal = observer(({ handleTabChange }: TTerminalProps) => {
                                 <div className='bot-terminal__advanced-grid'>
                                     <label className='bot-terminal__field'>
                                         <span>{localize('Target / Hour')} ({hourly_target_enabled ? 'ON' : 'OFF'})</span>
-                                        <input type='number' min='0' step='0.01' placeholder={localize('Optional')} disabled={!hourly_target_enabled} value={target_per_hour} onChange={e => setTargetPerHour(e.target.value)} />
+                                        <input
+                                            type='number'
+                                            min='0'
+                                            step='0.01'
+                                            placeholder={localize('Optional')}
+                                            value={target_per_hour}
+                                            onChange={e => {
+                                                const v = e.target.value;
+                                                setTargetPerHour(v);
+                                                if (v !== '' && Number(v) > 0) setHourlyTargetEnabled(true);
+                                            }}
+                                        />
                                     </label>
                                     <label className='bot-terminal__field'>
                                         <span>{localize('Window (min)')}</span>
-                                        <input type='number' min='1' max='1440' step='1' placeholder='60' disabled={!hourly_target_enabled} value={window_minutes} onChange={e => setWindowMinutes(e.target.value)} />
+                                        <input type='number' min='1' max='1440' step='1' placeholder='60' value={window_minutes} onChange={e => setWindowMinutes(e.target.value)} />
                                     </label>
                                     <label className='bot-terminal__field'>
                                         <span>{localize('Target / Minute')}</span>

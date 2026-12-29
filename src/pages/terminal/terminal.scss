@@ -4,10 +4,13 @@
     gap: 1.1rem;
     width: 100%;
     box-sizing: border-box;
-    padding: 1.2rem;
-    height: calc(100vh - 13.5rem);
-    min-height: 56rem;
+    padding: 1.2rem 1.2rem 5.5rem;
+    height: calc(100vh - 14.5rem);
+    max-height: calc(100vh - 14.5rem);
+    min-height: 40rem;
     overflow-y: auto;
+    overflow-x: hidden;
+    -webkit-overflow-scrolling: touch;
     background: var(--general-section-1, #0f172a);
     color: var(--text-general, #f8fafc);
     font-size: 1.25rem;

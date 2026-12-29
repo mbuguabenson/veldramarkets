@@ -819,9 +819,12 @@ const StrategyBuilder = observer(({ handleTabChange }: TStrategyBuilderProps) =>
                             min='0'
                             step='0.01'
                             placeholder='Optional'
-                            disabled={!hourly_target_enabled}
                             value={target_per_hour}
-                            onChange={e => setTargetPerHour(e.target.value)}
+                            onChange={e => {
+                                const v = e.target.value;
+                                setTargetPerHour(v);
+                                if (v !== '' && Number(v) > 0) setHourlyTargetEnabled(true);
+                            }}
                         />
                     </label>
                     <label className={classNames('sb-mini-field', { 'is-disabled': !hourly_target_enabled })}>

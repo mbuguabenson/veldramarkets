@@ -1,12 +1,21 @@
 .sb-page {
-    min-height: calc(100vh - 11.2rem);
-    padding: 1.8rem 2rem 3.2rem;
+    height: calc(100vh - 15rem);
+    max-height: calc(100vh - 15rem);
+    overflow-y: auto;
+    overflow-x: hidden;
+    -webkit-overflow-scrolling: touch;
+    padding: 1.8rem 2rem 6rem;
     display: flex;
     flex-direction: column;
     gap: 1.4rem;
     color: var(--text-prominent);
     box-sizing: border-box;
     transition: width 0.25s ease;
+
+    @media (max-width: 1024px) {
+        height: calc(100vh - 11.2rem);
+        max-height: calc(100vh - 11.2rem);
+    }
 
     &--with-drawer {
         @media (min-width: 1024px) {
@@ -15,7 +24,7 @@
     }
 
     @media (max-width: 767px) {
-        padding: 1.2rem 1rem 6rem;
+        padding: 1.2rem 1rem 8rem;
     }
 }
 
