@@ -49,6 +49,19 @@ const MAX_VISIBLE_LOGS = 100;
 const MAX_VISIBLE_TRADES = 100;
 const PRESETS_STORAGE_KEY = 'dbot_terminal_saved_strategies_v1';
 const INSTANT_STRATEGIES_KEY = 'dbot_terminal_instant_strategies_v1';
+const TERMINAL_SETTINGS_KEY = 'veldra_terminal_settings_v1';
+const TERMINAL_XML_MAX_CHARS = 1_500_000;
+
+const readTerminalSettings = () => {
+    try {
+        const raw = localStorage.getItem(TERMINAL_SETTINGS_KEY);
+        if (!raw) return null;
+        const parsed = JSON.parse(raw);
+        return parsed && typeof parsed === 'object' ? parsed : null;
+    } catch {
+        return null;
+    }
+};
 
 type TTerminalProps = {
     handleTabChange?: (tab_index: number) => void;
@@ -197,23 +210,36 @@ const Terminal = observer(({ handleTabChange }: TTerminalProps) => {
     const is_online = useNavigatorOnline();
     const { isBalanceHidden } = useBalanceVisibility();
 
+    const saved_settings = React.useMemo(() => readTerminalSettings(), []);
+
     const [conn_status, setConnStatus] = React.useState(connectionStatus$.getValue());
-    const [view_tab, setViewTab] = React.useState<TViewTab>('runner');
+    const [view_tab, setViewTab] = React.useState<TViewTab>(saved_settings?.view_tab || 'runner');
     const [active_feed, setActiveFeed] = React.useState<TFeedTab>('feed');
     const [is_dragging, setIsDragging] = React.useState(false);
     const [is_uploading, setIsUploading] = React.useState(false);
     const [is_switching, setIsSwitching] = React.useState(false);
-    const [show_advanced, setShowAdvanced] = React.useState(false);
-    const [show_inline_circles, setShowInlineCircles] = React.useState(true);
+    const [show_advanced, setShowAdvanced] = React.useState(Boolean(saved_settings?.show_advanced));
+    const [show_inline_circles, setShowInlineCircles] = React.useState(
+        typeof saved_settings?.show_inline_circles === 'boolean' ? saved_settings.show_inline_circles : true
+    );
 
     // Runner XML strategy source + parsed metadata
-    const [strategy_name, setStrategyName] = React.useState('');
-    const [raw_xml, setRawXml] = React.useState('');
-    const [parsed_meta, setParsedMeta] = React.useState<TParsedBotConfig | null>(null);
+    const [strategy_name, setStrategyName] = React.useState(saved_settings?.strategy_name || '');
+    const [raw_xml, setRawXml] = React.useState(saved_settings?.raw_xml || '');
+    const [parsed_meta, setParsedMeta] = React.useState<TParsedBotConfig | null>(() => {
+        if (saved_settings?.raw_xml) {
+            try {
+                return parseBotConfig(saved_settings.raw_xml);
+            } catch {
+                return null;
+            }
+        }
+        return null;
+    });
     const [presets, setPresets] = React.useState<TSavedPreset[]>(() => readPresets());
 
     // Manual + XML-synced config fields
-    const [config, setConfig] = React.useState<TBotConfigValues>({
+    const [config, setConfig] = React.useState<TBotConfigValues>(() => ({
         symbol: 'R_100',
         tradeTypeCategory: 'digits',
         tradeType: 'evenodd',
@@ -225,29 +251,36 @@ const Terminal = observer(({ handleTabChange }: TTerminalProps) => {
         duration: '1',
         durationUnit: 't',
         prediction: '3',
-    });
+        ...(saved_settings?.config || {}),
+    }));
 
     // Multi-Strategy Instant Builder State
     const [instant_strategies, setInstantStrategies] = React.useState<TInstantStrategyCard[]>(loadSavedInstantStrategies);
     const [active_inst_id, setActiveInstId] = React.useState<string | null>(null);
     const [inst_queue_mode, setInstQueueMode] = React.useState(false);
-    const [rotate_after_burst, setRotateAfterBurst] = React.useState(true);
+    const [rotate_after_burst, setRotateAfterBurst] = React.useState(
+        typeof saved_settings?.rotate_after_burst === 'boolean' ? saved_settings.rotate_after_burst : true
+    );
     const [inst_burst_done, setInstBurstDone] = React.useState(0);
 
     // Market scanning / alternating toggles (optional)
     const [market_options, setMarketOptions] = React.useState<TMarketOption[]>(() => getAvailableMarkets());
-    const [scan_all_vols, setScanAllVols] = React.useState(false);
-    const [alternate_markets, setAlternateMarkets] = React.useState(false);
-    const [alternate_trigger, setAlternateTrigger] = React.useState<TAlternateTrigger>('every_trade');
+    const [scan_all_vols, setScanAllVols] = React.useState(Boolean(saved_settings?.scan_all_vols));
+    const [alternate_markets, setAlternateMarkets] = React.useState(Boolean(saved_settings?.alternate_markets));
+    const [alternate_trigger, setAlternateTrigger] = React.useState<TAlternateTrigger>(
+        saved_settings?.alternate_trigger || 'every_trade'
+    );
     const [market_idx, setMarketIdx] = React.useState(0);
 
     // Shared Hourly Targets, Advanced Guardrails & Always-Run reconnect
-    const [target_per_hour, setTargetPerHour] = React.useState('');
-    const [window_minutes, setWindowMinutes] = React.useState('60');
-    const [target_per_min, setTargetPerMin] = React.useState('');
-    const [max_loss_streak, setMaxLossStreak] = React.useState('');
-    const [cooldown_sec, setCooldownSec] = React.useState('1');
-    const [always_run, setAlwaysRun] = React.useState(true);
+    const [target_per_hour, setTargetPerHour] = React.useState(saved_settings?.target_per_hour ?? '');
+    const [window_minutes, setWindowMinutes] = React.useState(saved_settings?.window_minutes ?? '60');
+    const [target_per_min, setTargetPerMin] = React.useState(saved_settings?.target_per_min ?? '');
+    const [max_loss_streak, setMaxLossStreak] = React.useState(saved_settings?.max_loss_streak ?? '');
+    const [cooldown_sec, setCooldownSec] = React.useState(saved_settings?.cooldown_sec ?? '1');
+    const [always_run, setAlwaysRun] = React.useState(
+        typeof saved_settings?.always_run === 'boolean' ? saved_settings.always_run : true
+    );
 
     // Timed target window state
     const [window_remaining_sec, setWindowRemainingSec] = React.useState(0);
@@ -289,6 +322,53 @@ const Terminal = observer(({ handleTabChange }: TTerminalProps) => {
             // ignore
         }
     }, [instant_strategies]);
+
+    // Persist Terminal settings & loaded XML across refreshes and reconnects
+    React.useEffect(() => {
+        const timer = setTimeout(() => {
+            try {
+                const payload = {
+                    view_tab,
+                    show_advanced,
+                    show_inline_circles,
+                    strategy_name,
+                    raw_xml: raw_xml.length <= TERMINAL_XML_MAX_CHARS ? raw_xml : '',
+                    config,
+                    rotate_after_burst,
+                    scan_all_vols,
+                    alternate_markets,
+                    alternate_trigger,
+                    target_per_hour,
+                    window_minutes,
+                    target_per_min,
+                    max_loss_streak,
+                    cooldown_sec,
+                    always_run,
+                };
+                localStorage.setItem(TERMINAL_SETTINGS_KEY, JSON.stringify(payload));
+            } catch {
+                // ignore storage quota errors
+            }
+        }, 300);
+        return () => clearTimeout(timer);
+    }, [
+        view_tab,
+        show_advanced,
+        show_inline_circles,
+        strategy_name,
+        raw_xml,
+        config,
+        rotate_after_burst,
+        scan_all_vols,
+        alternate_markets,
+        alternate_trigger,
+        target_per_hour,
+        window_minutes,
+        target_per_min,
+        max_loss_streak,
+        cooldown_sec,
+        always_run,
+    ]);
 
     const logTerm = React.useCallback((text: string, tone: 'info' | 'ok' | 'warn' | 'err' = 'info') => {
         const time = new Date().toTimeString().slice(0, 8);

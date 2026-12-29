@@ -12,6 +12,23 @@ import { loadBlockly } from './blockly';
 import DBotStore from './dbot-store';
 import { isAllRequiredBlocksEnabled, updateDisabledBlocks, validateErrorOnBlockDelete } from './utils';
 
+const AUTOSAVE_STORAGE_KEY = 'veldra_bot_builder_autosave_v1';
+const AUTOSAVE_MAX_CHARS = 1_500_000;
+
+const readWorkspaceAutosave = () => {
+    try {
+        const raw = localStorage.getItem(AUTOSAVE_STORAGE_KEY);
+        if (!raw) return null;
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed.xml === 'string' && parsed.xml.includes('<block')) {
+            return parsed;
+        }
+    } catch {
+        // ignore storage/parse errors
+    }
+    return null;
+};
+
 class DBot {
     constructor() {
         this.interpreter = null;
@@ -19,6 +36,40 @@ class DBot {
         this.before_run_funcs = [];
         this.symbol = null;
         this.is_bot_running = false;
+        this.autosave_timer = null;
+        this.autosave_unload_handler = null;
+    }
+
+    saveWorkspaceAutosave() {
+        if (!this.workspace || !window.Blockly?.Xml) return;
+        try {
+            const top_blocks = this.workspace.getTopBlocks?.(false) || [];
+            if (!top_blocks.length) return;
+            const dom = window.Blockly.Xml.workspaceToDom(this.workspace);
+            if (!dom) return;
+            dom.setAttribute('is_dbot', 'true');
+            const xml = window.Blockly.Xml.domToText(dom);
+            if (!xml || xml.length > AUTOSAVE_MAX_CHARS) return;
+            const bot_name =
+                DBotStore.instance?.save_modal?.bot_name || config().default_file_name;
+            const payload = {
+                id: this.workspace.current_strategy_id || window.Blockly.utils.idGenerator.genUid(),
+                name: bot_name,
+                xml,
+                timestamp: Date.now(),
+            };
+            localStorage.setItem(AUTOSAVE_STORAGE_KEY, JSON.stringify(payload));
+        } catch {
+            // ignore quota / serialization errors
+        }
+    }
+
+    scheduleWorkspaceAutosave() {
+        if (this.autosave_timer) clearTimeout(this.autosave_timer);
+        this.autosave_timer = setTimeout(() => {
+            this.autosave_timer = null;
+            this.saveWorkspaceAutosave();
+        }, 400);
     }
 
     /**
@@ -178,13 +229,21 @@ class DBot {
                 window.Blockly.getMainWorkspace().RTL = isDbotRTL();
 
                 let file_name = config().default_file_name;
-                if (recent_files && recent_files.length) {
-                    const latest_file = recent_files[0];
-                    window.Blockly.derivWorkspace.strategy_to_load = latest_file.xml;
-                    window.Blockly.getMainWorkspace().strategy_to_load = latest_file.xml;
-                    file_name = latest_file.name;
-                    window.Blockly.derivWorkspace.current_strategy_id = latest_file.id;
-                    window.Blockly.getMainWorkspace().current_strategy_id = latest_file.id;
+                const autosave = readWorkspaceAutosave();
+                const latest_recent = recent_files && recent_files.length ? recent_files[0] : null;
+                const chosen_file =
+                    autosave && (!latest_recent || (autosave.timestamp || 0) >= (latest_recent.timestamp || 0))
+                        ? autosave
+                        : latest_recent;
+
+                if (chosen_file?.xml) {
+                    window.Blockly.derivWorkspace.strategy_to_load = chosen_file.xml;
+                    window.Blockly.getMainWorkspace().strategy_to_load = chosen_file.xml;
+                    file_name = chosen_file.name || file_name;
+                    if (chosen_file.id) {
+                        window.Blockly.derivWorkspace.current_strategy_id = chosen_file.id;
+                        window.Blockly.getMainWorkspace().current_strategy_id = chosen_file.id;
+                    }
                 }
 
                 const event_group = `dbot-load${Date.now()}`;
@@ -198,6 +257,35 @@ class DBot {
                 save_modal.updateBotName(file_name);
                 this.workspace.cleanUp(0, is_mobile ? 60 : 56);
                 this.workspace.clearUndo();
+
+                // Autosave any parameter/block edits synchronously to localStorage so refreshes keep settings
+                const ignored_events = new Set([
+                    window.Blockly.Events.UI,
+                    window.Blockly.Events.SELECTED,
+                    window.Blockly.Events.VIEWPORT_CHANGE,
+                    window.Blockly.Events.CLICK,
+                    window.Blockly.Events.TOOLBOX_ITEM_SELECT,
+                    window.Blockly.Events.TRASHCAN_OPEN,
+                    window.Blockly.Events.BUBBLE_OPEN,
+                    'selected',
+                    'ui',
+                    'viewport_change',
+                    'click',
+                ]);
+                this.workspace.addChangeListener(event => {
+                    if (!event || ignored_events.has(event.type)) return;
+                    if (event.group && String(event.group).startsWith('dbot-load')) return;
+                    if (this.workspace.isDragging?.()) return;
+                    this.scheduleWorkspaceAutosave();
+                });
+
+                if (this.autosave_unload_handler) {
+                    window.removeEventListener('beforeunload', this.autosave_unload_handler);
+                    window.removeEventListener('pagehide', this.autosave_unload_handler);
+                }
+                this.autosave_unload_handler = () => this.saveWorkspaceAutosave();
+                window.addEventListener('beforeunload', this.autosave_unload_handler);
+                window.addEventListener('pagehide', this.autosave_unload_handler);
 
                 window.dispatchEvent(new Event('resize'));
                 window.addEventListener('dragover', DBot.handleDragOver);
@@ -234,6 +322,7 @@ class DBot {
     /** Saves the current workspace to local storage
      * and update saved status if strategy changes  */
     async saveRecentWorkspace() {
+        this.saveWorkspaceAutosave();
         const current_xml_dom = this?.workspace ? Blockly?.Xml?.workspaceToDom(this.workspace) : null;
         try {
             const recent_files = await getSavedWorkspaces();

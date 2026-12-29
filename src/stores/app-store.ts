@@ -149,10 +149,21 @@ export default class AppStore {
                     if (window.Blockly?.derivWorkspace) {
                         active_symbols?.retrieveActiveSymbols(true).then(() => {
                             contracts_for.disposeCache();
+                            // Only populate market blocks that are actually empty — NEVER fire fake
+                            // BlockCreate events on already-configured blocks, as that resets the
+                            // user's market, trade type, contract type, duration, and stake settings.
                             window.Blockly?.derivWorkspace
                                 .getAllBlocks()
                                 .filter(block => block.type === 'trade_definition_market')
                                 .forEach(block => {
+                                    const marketField = block.getField?.('MARKET_LIST');
+                                    const submarketField = block.getField?.('SUBMARKET_LIST');
+                                    const symbolField = block.getField?.('SYMBOL_LIST');
+                                    const isUnset =
+                                        !marketField?.getValue?.() ||
+                                        !submarketField?.getValue?.() ||
+                                        !symbolField?.getValue?.();
+                                    if (!isUnset) return;
                                     runIrreversibleEvents(() => {
                                         const fake_create_event = new window.Blockly.Events.BlockCreate(block);
                                         window.Blockly.Events.fire(fake_create_event);
@@ -160,7 +171,10 @@ export default class AppStore {
                                 });
                         });
                     }
-                    DBot.initializeInterpreter();
+                    // Never kill an active running bot session during a transient reconnect
+                    if (!this.root_store.run_panel?.is_running && !this.root_store.run_panel?.has_open_contract) {
+                        DBot.initializeInterpreter();
+                    }
                 }
             }
         );
