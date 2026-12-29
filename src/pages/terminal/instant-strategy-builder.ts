@@ -5,13 +5,17 @@ export type TInstantCondition =
     | 'last_n_even'
     | 'last_n_odd'
     | 'last_n_gt'
+    | 'last_n_gte'
     | 'last_n_lt'
+    | 'last_n_lte'
     | 'last_n_eq'
+    | 'last_n_neq'
     | 'dir_rise'
     | 'dir_fall';
 
 export type TInstantRuleClause = {
     id: string;
+    enabled?: boolean;
     condition: TInstantCondition;
     lookbackCount: number;
     thresholdDigit: number;
@@ -31,6 +35,7 @@ export type TInstantStrategyParams = {
     takeProfit: string;
     stopLoss: string;
     conditions: TInstantRuleClause[];
+    logicOp?: 'AND' | 'OR';
     burstRuns?: number; // e.g. 3 consecutive trades per entry signal
     reanalyzePauseSec?: number; // e.g. pause 10s after burst to re-analyze
 };
@@ -82,7 +87,15 @@ const singleDigitConditionXml = (
           </block>
         `;
     }
-    const op = condition === 'last_n_gt' ? 'GT' : condition === 'last_n_lt' ? 'LT' : 'EQ';
+    const opMap: Record<string, string> = {
+        last_n_gt: 'GT',
+        last_n_gte: 'GTE',
+        last_n_lt: 'LT',
+        last_n_lte: 'LTE',
+        last_n_eq: 'EQ',
+        last_n_neq: 'NEQ',
+    };
+    const op = opMap[condition] || 'EQ';
     return `
       <block type="logic_compare" id="${uid('cmp')}">
         <field name="OP">${op}</field>
@@ -94,13 +107,13 @@ const singleDigitConditionXml = (
     `;
 };
 
-const chainAnd = (conditions: string[]): string => {
+const chainLogic = (conditions: string[], op: 'AND' | 'OR' = 'AND'): string => {
     if (conditions.length === 0) return '';
     if (conditions.length === 1) return conditions[0];
     return conditions.reduce(
         (acc, next) => `
-      <block type="logic_operation" id="${uid('and')}">
-        <field name="OP">AND</field>
+      <block type="logic_operation" id="${uid(op === 'OR' ? 'or' : 'and')}">
+        <field name="OP">${op}</field>
         <value name="A">${acc}</value>
         <value name="B">${next}</value>
       </block>
@@ -109,7 +122,7 @@ const chainAnd = (conditions: string[]): string => {
 };
 
 const buildClauseXml = (clause: TInstantRuleClause): string => {
-    if (clause.condition === 'instant') return '';
+    if (clause.enabled === false || clause.condition === 'instant') return '';
     if (clause.condition === 'dir_rise' || clause.condition === 'dir_fall') {
         const dir = clause.condition === 'dir_rise' ? 'rise' : 'fall';
         return `
@@ -123,7 +136,7 @@ const buildClauseXml = (clause: TInstantRuleClause): string => {
     for (let i = 1; i <= count; i++) {
         list.push(singleDigitConditionXml(i, clause.condition, clause.thresholdDigit));
     }
-    return chainAnd(list);
+    return chainLogic(list, 'AND');
 };
 
 const describeClause = (clause: TInstantRuleClause): string => {
@@ -136,10 +149,16 @@ const describeClause = (clause: TInstantRuleClause): string => {
             return `last ${n} digit${n === 1 ? ' is' : 's are'} ODD`;
         case 'last_n_gt':
             return `last ${n} digit${n === 1 ? ' is' : 's are'} > ${d}`;
+        case 'last_n_gte':
+            return `last ${n} digit${n === 1 ? ' is' : 's are'} ≥ ${d}`;
         case 'last_n_lt':
             return `last ${n} digit${n === 1 ? ' is' : 's are'} < ${d}`;
+        case 'last_n_lte':
+            return `last ${n} digit${n === 1 ? ' is' : 's are'} ≤ ${d}`;
         case 'last_n_eq':
             return `last ${n} digit${n === 1 ? ' equals' : 's equal'} ${d}`;
+        case 'last_n_neq':
+            return `last ${n} digit${n === 1 ? ' ≠' : 's are ≠'} ${d}`;
         case 'dir_rise':
             return 'market is RISING';
         case 'dir_fall':
@@ -152,7 +171,8 @@ const describeClause = (clause: TInstantRuleClause): string => {
 export const describeInstantRule = (params: TInstantStrategyParams): string => {
     const needsPred = ['overunder', 'matchesdiffers'].includes(params.tradeType);
     const action = `${params.contractType}${needsPred && params.prediction !== '' ? ` ${params.prediction}` : ''}`;
-    const clauses = (params.conditions || []).filter(c => c.condition !== 'instant');
+    const clauses = (params.conditions || []).filter(c => c.enabled !== false && c.condition !== 'instant');
+    const joiner = params.logicOp === 'OR' ? ' OR ' : ' AND ';
     const burst = Math.max(1, Math.floor(params.burstRuns || 1));
     const pause = Math.max(0, Math.floor(params.reanalyzePauseSec || 0));
     const burstSuffix =
@@ -165,7 +185,7 @@ export const describeInstantRule = (params: TInstantStrategyParams): string => {
     if (clauses.length === 0) {
         return `Trade ${action} every tick${burstSuffix}`;
     }
-    return `If ${clauses.map(describeClause).join(' AND ')} → Buy ${action}${burstSuffix}`;
+    return `If ${clauses.map(describeClause).join(joiner)} → Buy ${action}${burstSuffix}`;
 };
 
 export const generateInstantStrategyXml = (params: TInstantStrategyParams): string => {
@@ -189,8 +209,9 @@ export const generateInstantStrategyXml = (params: TInstantStrategyParams): stri
     const varBurstRem = uid('v_br');
     const varBurstSize = uid('v_bz');
 
+    const logicOp = params.logicOp === 'OR' ? 'OR' : 'AND';
     const clauseXmls = (params.conditions || []).map(buildClauseXml).filter(Boolean);
-    const combinedCondXml = chainAnd(clauseXmls);
+    const combinedCondXml = chainLogic(clauseXmls, logicOp);
 
     const makePurchase = () => `
       <block type="purchase" id="${uid('pur')}">
@@ -304,7 +325,15 @@ export const generateInstantStrategyXml = (params: TInstantStrategyParams): stri
                   <block type="trade_again" id="${uid('ta2')}"></block>
                 </statement>
               </block>`
-            : `<block type="trade_again" id="${uid('ta')}"></block>`;
+            : reanalyzePauseSec > 0
+              ? `
+              <block type="timeout" id="${uid('pa_single_to')}">
+                <value name="SECONDS"><block type="math_number" id="${uid('pa_single_s')}"><field name="NUM">${reanalyzePauseSec}</field></block></value>
+                <statement name="TIMEOUTSTACK">
+                  <block type="trade_again" id="${uid('ta_single')}"></block>
+                </statement>
+              </block>`
+              : `<block type="trade_again" id="${uid('ta')}"></block>`;
 
     const predictionXml = needsPrediction
         ? `

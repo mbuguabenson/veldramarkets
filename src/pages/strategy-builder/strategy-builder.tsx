@@ -4,6 +4,7 @@ import classNames from 'classnames';
 import { observer } from 'mobx-react-lite';
 import { botNotification } from '@/components/bot-notification/bot-notification';
 import { emitTradeTargetResult } from '@/components/trade-target-modal';
+import DigitCirclesAnalysis from '../terminal/digit-circles-analysis';
 import { DBOT_TABS } from '@/constants/bot-contents';
 import { run_panel as run_panel_tabs } from '@/constants/run-panel';
 import { api_base } from '@/external/bot-skeleton';
@@ -16,6 +17,7 @@ import {
 import useNavigatorOnline from '@/hooks/useNavigatorOnline';
 import { useStore } from '@/hooks/useStore';
 import { MASKED_BALANCE, useBalanceVisibility } from '@/utils/balance-visibility';
+import { scanBestMarkets, TMarketScore } from '@/utils/best-market-scanner';
 import { formatCountdown, getRealClockWindow, useRealClockWindow } from '@/utils/clock-window';
 import { sendBotToTerminal } from '@/utils/terminal-bridge';
 import { formatDisplayMoney, useDisplayCurrency } from '@/utils/usd-kes-rate';
@@ -49,6 +51,7 @@ type TInstantStrategyCard = {
     id: string;
     name: string;
     enabled: boolean;
+    autoSwitchMarket?: boolean;
     volGroup: TVolGroup;
     symbol: string;
     tradeType: string;
@@ -61,6 +64,7 @@ type TInstantStrategyCard = {
     stopLoss: string;
     burstRuns: number;
     reanalyzePauseSec: number;
+    logicOp?: 'AND' | 'OR';
     conditions: TInstantRuleClause[];
 };
 
@@ -70,6 +74,7 @@ const makeClause = (
     thresholdDigit = 4
 ): TInstantRuleClause => ({
     id: `c-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    enabled: true,
     condition,
     lookbackCount,
     thresholdDigit,
@@ -79,6 +84,7 @@ const makeInstantStrategy = (index: number, overrides?: Partial<TInstantStrategy
     id: `inst-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
     name: `Strategy ${index}`,
     enabled: true,
+    autoSwitchMarket: false,
     volGroup: 'all',
     symbol: index % 2 === 0 ? '1HZ100V' : 'R_100',
     tradeType: index % 2 === 0 ? 'overunder' : 'evenodd',
@@ -91,6 +97,7 @@ const makeInstantStrategy = (index: number, overrides?: Partial<TInstantStrategy
     stopLoss: '20',
     burstRuns: 3,
     reanalyzePauseSec: 10,
+    logicOp: 'AND',
     conditions: [makeClause(index % 2 === 0 ? 'last_n_gt' : 'last_n_even', 3, 4)],
     ...overrides,
 });
@@ -147,12 +154,22 @@ const StrategyBuilder = observer(({ handleTabChange }: TStrategyBuilderProps) =>
     const [burst_done, setBurstDone] = React.useState(0);
     const [market_options, setMarketOptions] = React.useState<TMarketOption[]>(() => getAvailableMarkets());
 
-    // Real-clock hourly target controls
+    // Real-clock hourly target controls with explicit ON/OFF toggle
+    const [hourly_target_enabled, setHourlyTargetEnabled] = React.useState<boolean>(
+        typeof savedSettings?.hourly_target_enabled === 'boolean' ? savedSettings.hourly_target_enabled : false
+    );
     const [target_per_hour, setTargetPerHour] = React.useState<string>(savedSettings?.target_per_hour ?? '');
     const [window_minutes, setWindowMinutes] = React.useState<string>(savedSettings?.window_minutes ?? '60');
     const [always_run, setAlwaysRun] = React.useState<boolean>(
         typeof savedSettings?.always_run === 'boolean' ? savedSettings.always_run : true
     );
+    const [show_bars_card, setShowBarsCard] = React.useState<boolean>(
+        typeof savedSettings?.show_bars_card === 'boolean' ? savedSettings.show_bars_card : true
+    );
+    const [focused_card_id, setFocusedCardId] = React.useState<string | null>(null);
+    const [best_market_map, setBestMarketMap] = React.useState<Record<string, TMarketScore>>({});
+    const [scanning_card_id, setScanningCardId] = React.useState<string | null>(null);
+    const [live_tick, setLiveTick] = React.useState<{ quote: string; lastDigit: number } | null>(null);
 
     const clockWin = useRealClockWindow(window_minutes);
 
@@ -208,12 +225,19 @@ const StrategyBuilder = observer(({ handleTabChange }: TStrategyBuilderProps) =>
         try {
             localStorage.setItem(
                 SB_SETTINGS_KEY,
-                JSON.stringify({ target_per_hour, window_minutes, always_run, rotate_after_burst })
+                JSON.stringify({
+                    hourly_target_enabled,
+                    target_per_hour,
+                    window_minutes,
+                    always_run,
+                    rotate_after_burst,
+                    show_bars_card,
+                })
             );
         } catch {
             // ignore
         }
-    }, [target_per_hour, window_minutes, always_run, rotate_after_burst]);
+    }, [hourly_target_enabled, target_per_hour, window_minutes, always_run, rotate_after_burst, show_bars_card]);
 
     const vol_markets = React.useMemo(() => getVolatilityMarkets(market_options), [market_options]);
     const getMarketsForGroup = React.useCallback(
@@ -250,9 +274,37 @@ const StrategyBuilder = observer(({ handleTabChange }: TStrategyBuilderProps) =>
                 takeProfit: card.takeProfit,
                 stopLoss: card.stopLoss,
                 conditions: card.conditions,
+                logicOp: card.logicOp || 'AND',
                 burstRuns: card.burstRuns,
                 reanalyzePauseSec: card.reanalyzePauseSec,
             };
+        },
+        [getMarketsForGroup]
+    );
+
+    const scanBestForCard = React.useCallback(
+        async (card: TInstantStrategyCard, applyToCard = true): Promise<TMarketScore | null> => {
+            const list = getMarketsForGroup(card.volGroup);
+            if (list.length === 0) return null;
+            setScanningCardId(card.id);
+            try {
+                const ranked = await scanBestMarkets(list, card.contractType, card.prediction, 60);
+                const best = ranked[0] || null;
+                if (best) {
+                    setBestMarketMap(prev => ({ ...prev, [card.id]: best }));
+                    if (applyToCard) {
+                        setStrategies(prev =>
+                            prev.map(s => (s.id === card.id ? { ...s, symbol: best.market.symbol } : s))
+                        );
+                        setStatusNote(
+                            `Best market for "${card.name}": ${best.market.display_name} (${best.edgePct.toFixed(1)}% ${best.edgeLabel})`
+                        );
+                    }
+                }
+                return best;
+            } finally {
+                setScanningCardId(null);
+            }
         },
         [getMarketsForGroup]
     );
@@ -277,7 +329,14 @@ const StrategyBuilder = observer(({ handleTabChange }: TStrategyBuilderProps) =>
                 botNotification(localize('Strategy engine is still loading. Try again in a moment.'));
                 return false;
             }
-            const params = buildParams(card);
+            let effectiveCard = card;
+            if (card.autoSwitchMarket) {
+                const best = await scanBestForCard(card, true);
+                if (best) {
+                    effectiveCard = { ...card, symbol: best.market.symbol };
+                }
+            }
+            const params = buildParams(effectiveCard);
             const xml = generateInstantStrategyXml(params);
 
             switching_ref.current = true;
@@ -445,7 +504,13 @@ const StrategyBuilder = observer(({ handleTabChange }: TStrategyBuilderProps) =>
         if (!user_wants_running_ref.current || window_paused_ref.current) return;
 
         const tph = Number(target_per_hour);
-        if (target_per_hour !== '' && Number.isFinite(tph) && tph > 0 && window_profit_ref.current >= tph) {
+        if (
+            hourly_target_enabled &&
+            target_per_hour !== '' &&
+            Number.isFinite(tph) &&
+            tph > 0 &&
+            window_profit_ref.current >= tph
+        ) {
             const winNow = getRealClockWindow(Date.now(), Number(window_minutes) || 60);
             window_paused_ref.current = true;
             setIsWindowPaused(true);
@@ -472,6 +537,43 @@ const StrategyBuilder = observer(({ handleTabChange }: TStrategyBuilderProps) =>
             return;
         }
 
+        // Enforce active card TP / SL and display celebration/loss modal
+        const activeCardObj = strategies_ref.current.find(s => s.id === active_id_ref.current);
+        if (activeCardObj && !queue_mode_ref.current) {
+            const cTp = Number(activeCardObj.takeProfit);
+            const cSl = Number(activeCardObj.stopLoss);
+            if (activeCardObj.takeProfit !== '' && Number.isFinite(cTp) && cTp > 0 && total_profit >= cTp) {
+                stopAll(`Take Profit reached on ${activeCardObj.name} (${showMoney(total_profit, currency, true)}).`);
+                emitTradeTargetResult({
+                    type: 'tp',
+                    profit: total_profit,
+                    currency,
+                    target: cTp,
+                    reason: `${activeCardObj.name} hit Take Profit (${showMoney(cTp, currency)})!`,
+                    runs: stats.number_of_runs,
+                    wins: stats.won_contracts,
+                    losses: stats.lost_contracts,
+                    onReset: () => run_panel.clearStat(),
+                });
+                return;
+            }
+            if (activeCardObj.stopLoss !== '' && Number.isFinite(cSl) && cSl > 0 && total_profit <= -cSl) {
+                stopAll(`Stop Loss reached on ${activeCardObj.name} (${showMoney(total_profit, currency, true)}).`);
+                emitTradeTargetResult({
+                    type: 'sl',
+                    profit: total_profit,
+                    currency,
+                    target: cSl,
+                    reason: `${activeCardObj.name} hit Stop Loss (${showMoney(cSl, currency)}).`,
+                    runs: stats.number_of_runs,
+                    wins: stats.won_contracts,
+                    losses: stats.lost_contracts,
+                    onReset: () => run_panel.clearStat(),
+                });
+                return;
+            }
+        }
+
         if (queue_mode_ref.current && rotate_after_burst && !switching_ref.current) {
             const enabled = strategies_ref.current.filter(s => s.enabled);
             const curCard = enabled.find(s => s.id === active_id_ref.current) || enabled[0];
@@ -494,13 +596,17 @@ const StrategyBuilder = observer(({ handleTabChange }: TStrategyBuilderProps) =>
         transactions.transactions,
         transactions.transactions.length,
         currency,
+        hourly_target_enabled,
         launchCard,
         rotate_after_burst,
         run_panel,
+        showMoney,
         stats.lost_contracts,
         stats.number_of_runs,
         stats.won_contracts,
+        stopAll,
         target_per_hour,
+        total_profit,
         window_minutes,
     ]);
 
@@ -600,8 +706,13 @@ const StrategyBuilder = observer(({ handleTabChange }: TStrategyBuilderProps) =>
     const enabledCount = strategies.filter(s => s.enabled).length;
     const isConnLive = is_online && conn_status === CONNECTION_STATUS.OPENED;
     const targetNum = Number(target_per_hour);
-    const hasTarget = target_per_hour !== '' && Number.isFinite(targetNum) && targetNum > 0;
+    const hasTarget = hourly_target_enabled && target_per_hour !== '' && Number.isFinite(targetNum) && targetNum > 0;
     const targetPct = hasTarget ? Math.min(100, Math.max(0, (window_profit / targetNum) * 100)) : 0;
+    const barsCard =
+        strategies.find(s => s.id === (active_id || focused_card_id)) ||
+        strategies[0];
+    const barsSymbol = barsCard?.symbol || 'R_100';
+    const barsBarrier = Number.isFinite(Number(barsCard?.prediction)) ? Number(barsCard?.prediction) : 4;
 
     return (
         <div
@@ -692,28 +803,46 @@ const StrategyBuilder = observer(({ handleTabChange }: TStrategyBuilderProps) =>
                 </div>
 
                 <div className='sb-toolbar__targets'>
-                    <label className='sb-mini-field'>
+                    <label className='sb-switch'>
+                        <input
+                            type='checkbox'
+                            checked={hourly_target_enabled}
+                            onChange={e => setHourlyTargetEnabled(e.target.checked)}
+                        />
+                        <span className='sb-switch__track' />
+                        <span>{localize('Hourly Targets')}</span>
+                    </label>
+                    <label className={classNames('sb-mini-field', { 'is-disabled': !hourly_target_enabled })}>
                         <span>{localize('Target / Window')} ({currency})</span>
                         <input
                             type='number'
                             min='0'
                             step='0.01'
                             placeholder='Optional'
+                            disabled={!hourly_target_enabled}
                             value={target_per_hour}
                             onChange={e => setTargetPerHour(e.target.value)}
                         />
                     </label>
-                    <label className='sb-mini-field'>
+                    <label className={classNames('sb-mini-field', { 'is-disabled': !hourly_target_enabled })}>
                         <span>{localize('Window (min)')}</span>
                         <input
                             type='number'
                             min='1'
                             max='1440'
                             step='1'
+                            disabled={!hourly_target_enabled}
                             value={window_minutes}
                             onChange={e => setWindowMinutes(e.target.value)}
                         />
                     </label>
+                    <button
+                        type='button'
+                        className='sb-btn sb-btn--glass sb-btn--sm'
+                        onClick={() => setShowBarsCard(prev => !prev)}
+                    >
+                        {show_bars_card ? localize('Hide Circles & Bars') : localize('Show Circles & Bars')}
+                    </button>
                     {hasTarget && (
                         <div className='sb-target-meter'>
                             <div className='sb-target-meter__head'>
@@ -729,6 +858,55 @@ const StrategyBuilder = observer(({ handleTabChange }: TStrategyBuilderProps) =>
                     )}
                 </div>
             </section>
+
+            {/* Live Circles, Frequency & Digits Distribution Bars Panel (synced to focused strategy) */}
+            {show_bars_card && (
+                <section className='sb-analysis-panel'>
+                    <div className='sb-analysis-panel__head'>
+                        <div className='sb-analysis-panel__meta'>
+                            <strong>{barsCard?.name || barsSymbol}</strong>
+                            <span className='sb-analysis-panel__sym'>{barsSymbol}</span>
+                            {live_tick && (
+                                <>
+                                    <span className='sb-live-price'>
+                                        {localize('Price')}: <b>{live_tick.quote}</b>
+                                    </span>
+                                    <span className='sb-live-digit'>
+                                        {localize('Last Digit')}: <b>{live_tick.lastDigit}</b>
+                                    </span>
+                                </>
+                            )}
+                        </div>
+                        {strategies.length > 1 && (
+                            <div className='sb-segmented sb-segmented--xs'>
+                                {strategies.map(st => (
+                                    <button
+                                        key={st.id}
+                                        type='button'
+                                        className={classNames({ active: st.id === barsCard?.id })}
+                                        onClick={() => setFocusedCardId(st.id)}
+                                    >
+                                        {st.name}
+                                    </button>
+                                ))}
+                            </div>
+                        )}
+                    </div>
+                    <DigitCirclesAnalysis
+                        symbol={barsSymbol}
+                        selectedPrediction={barsCard?.prediction}
+                        tradeType={barsCard?.tradeType}
+                        contractType={barsCard?.contractType}
+                        onTickUpdate={setLiveTick}
+                        onSelectDigit={d => {
+                            if (barsCard) {
+                                updateCard(barsCard.id, { prediction: String(d) });
+                                botNotification(localize('{{name}} prediction set to {{d}}', { name: barsCard.name, d }));
+                            }
+                        }}
+                    />
+                </section>
+            )}
 
             {/* Real-Clock Window Pause Banner */}
             {is_window_paused && (
@@ -814,8 +992,8 @@ const StrategyBuilder = observer(({ handleTabChange }: TStrategyBuilderProps) =>
                                 </div>
                             </div>
 
-                            {/* Market Selector */}
-                            <div className='sb-market-row'>
+                            {/* Market Selector: Single Market vs Auto-Switch Best Market */}
+                            <div className='sb-market-row' onClick={() => setFocusedCardId(card.id)}>
                                 <div className='sb-segmented'>
                                     {(['all', '1s', 'plain'] as TVolGroup[]).map(g => (
                                         <button
@@ -838,6 +1016,7 @@ const StrategyBuilder = observer(({ handleTabChange }: TStrategyBuilderProps) =>
                                     className='sb-select sb-select--grow'
                                     value={cardMarket.symbol}
                                     onChange={e => updateCard(card.id, { symbol: e.target.value })}
+                                    disabled={Boolean(card.autoSwitchMarket)}
                                 >
                                     {cardMarkets.map(m => (
                                         <option key={m.symbol} value={m.symbol}>
@@ -847,23 +1026,106 @@ const StrategyBuilder = observer(({ handleTabChange }: TStrategyBuilderProps) =>
                                 </select>
                             </div>
 
+                            <div className='sb-market-mode'>
+                                <label className='sb-switch sb-switch--compact'>
+                                    <input
+                                        type='checkbox'
+                                        checked={Boolean(card.autoSwitchMarket)}
+                                        onChange={e => {
+                                            const checked = e.target.checked;
+                                            updateCard(card.id, { autoSwitchMarket: checked });
+                                            if (checked) scanBestForCard({ ...card, autoSwitchMarket: true }, true);
+                                        }}
+                                    />
+                                    <span className='sb-switch__track' />
+                                    <span>
+                                        {card.autoSwitchMarket
+                                            ? localize('Auto-Switch Best Market')
+                                            : localize('Single Market')}
+                                    </span>
+                                </label>
+                                <button
+                                    type='button'
+                                    className='sb-text-btn'
+                                    disabled={scanning_card_id === card.id}
+                                    onClick={() => scanBestForCard(card, true)}
+                                >
+                                    {scanning_card_id === card.id
+                                        ? localize('Scanning...')
+                                        : localize('Scan Best')}
+                                </button>
+                                {best_market_map[card.id] && (
+                                    <span className='sb-best-badge'>
+                                        {best_market_map[card.id].market.symbol} ·{' '}
+                                        {best_market_map[card.id].edgePct.toFixed(1)}%{' '}
+                                        {best_market_map[card.id].edgeLabel}
+                                    </span>
+                                )}
+                            </div>
+
                             {/* Entry Logic Builder */}
                             <div className='sb-logic-box'>
                                 <div className='sb-logic-box__head'>
                                     <span>{localize('ENTRY LOGIC')}</span>
-                                    {card.conditions.length < 4 && (
-                                        <button type='button' className='sb-text-btn' onClick={() => addCondition(card.id)}>
-                                            + {localize('Add condition')}
-                                        </button>
-                                    )}
+                                    <div className='sb-logic-box__tools'>
+                                        {card.conditions.length > 1 && (
+                                            <div className='sb-segmented sb-segmented--xs'>
+                                                {(['AND', 'OR'] as const).map(op => (
+                                                    <button
+                                                        key={op}
+                                                        type='button'
+                                                        className={classNames({ active: (card.logicOp || 'AND') === op })}
+                                                        onClick={() => updateCard(card.id, { logicOp: op })}
+                                                    >
+                                                        {op}
+                                                    </button>
+                                                ))}
+                                            </div>
+                                        )}
+                                        {card.conditions.length < 4 && (
+                                            <button type='button' className='sb-text-btn' onClick={() => addCondition(card.id)}>
+                                                + {localize('Add condition')}
+                                            </button>
+                                        )}
+                                    </div>
                                 </div>
                                 {card.conditions.map((cl, idx) => {
-                                    const needsCount = ['last_n_even', 'last_n_odd', 'last_n_gt', 'last_n_lt', 'last_n_eq'].includes(cl.condition);
-                                    const needsThreshold = ['last_n_gt', 'last_n_lt', 'last_n_eq'].includes(cl.condition);
+                                    const needsCount = [
+                                        'last_n_even',
+                                        'last_n_odd',
+                                        'last_n_gt',
+                                        'last_n_gte',
+                                        'last_n_lt',
+                                        'last_n_lte',
+                                        'last_n_eq',
+                                        'last_n_neq',
+                                    ].includes(cl.condition);
+                                    const needsThreshold = [
+                                        'last_n_gt',
+                                        'last_n_gte',
+                                        'last_n_lt',
+                                        'last_n_lte',
+                                        'last_n_eq',
+                                        'last_n_neq',
+                                    ].includes(cl.condition);
+                                    const isClauseEnabled = cl.enabled !== false;
+                                    const joinerLabel = card.logicOp === 'OR' ? 'OR' : 'AND';
                                     return (
-                                        <div key={cl.id} className='sb-clause'>
+                                        <div
+                                            key={cl.id}
+                                            className={classNames('sb-clause', { 'is-muted': !isClauseEnabled })}
+                                        >
+                                            <input
+                                                type='checkbox'
+                                                className='sb-clause__check'
+                                                checked={isClauseEnabled}
+                                                onChange={e =>
+                                                    updateClause(card.id, cl.id, { enabled: e.target.checked })
+                                                }
+                                                title={localize('Enable / disable this condition')}
+                                            />
                                             <span className={classNames('sb-kw', { 'is-and': idx > 0 })}>
-                                                {idx === 0 ? 'IF' : 'AND'}
+                                                {idx === 0 ? 'IF' : joinerLabel}
                                             </span>
                                             {needsCount && (
                                                 <>
@@ -891,8 +1153,11 @@ const StrategyBuilder = observer(({ handleTabChange }: TStrategyBuilderProps) =>
                                                 <option value='last_n_even'>all EVEN</option>
                                                 <option value='last_n_odd'>all ODD</option>
                                                 <option value='last_n_gt'>greater than (&gt;)</option>
+                                                <option value='last_n_gte'>at least (≥)</option>
                                                 <option value='last_n_lt'>less than (&lt;)</option>
+                                                <option value='last_n_lte'>at most (≤)</option>
                                                 <option value='last_n_eq'>equal to (=)</option>
+                                                <option value='last_n_neq'>not equal (≠)</option>
                                                 <option value='dir_rise'>market RISING</option>
                                                 <option value='dir_fall'>market FALLING</option>
                                                 <option value='instant'>every tick</option>

@@ -6,6 +6,7 @@ import { botNotification } from '@/components/bot-notification/bot-notification'
 import { emitTradeTargetResult } from '@/components/trade-target-modal';
 import { DBOT_TABS } from '@/constants/bot-contents';
 import { MASKED_BALANCE, useBalanceVisibility } from '@/utils/balance-visibility';
+import { scanBestMarkets, TMarketScore } from '@/utils/best-market-scanner';
 import { formatCountdown, getRealClockWindow, useRealClockWindow } from '@/utils/clock-window';
 import { formatDisplayMoney, useDisplayCurrency } from '@/utils/usd-kes-rate';
 import { contract_stages } from '@/constants/contract-stage';
@@ -274,6 +275,9 @@ const Terminal = observer(({ handleTabChange }: TTerminalProps) => {
 
     // Market scanning / alternating toggles (optional)
     const [market_options, setMarketOptions] = React.useState<TMarketOption[]>(() => getAvailableMarkets());
+    const [auto_switch_best, setAutoSwitchBest] = React.useState(Boolean(saved_settings?.auto_switch_best));
+    const [best_market_info, setBestMarketInfo] = React.useState<TMarketScore | null>(null);
+    const [is_scanning_best, setIsScanningBest] = React.useState(false);
     const [scan_all_vols, setScanAllVols] = React.useState(Boolean(saved_settings?.scan_all_vols));
     const [alternate_markets, setAlternateMarkets] = React.useState(Boolean(saved_settings?.alternate_markets));
     const [alternate_trigger, setAlternateTrigger] = React.useState<TAlternateTrigger>(
@@ -282,6 +286,9 @@ const Terminal = observer(({ handleTabChange }: TTerminalProps) => {
     const [market_idx, setMarketIdx] = React.useState(0);
 
     // Shared Hourly Targets, Advanced Guardrails & Always-Run reconnect
+    const [hourly_target_enabled, setHourlyTargetEnabled] = React.useState(
+        typeof saved_settings?.hourly_target_enabled === 'boolean' ? saved_settings.hourly_target_enabled : false
+    );
     const [target_per_hour, setTargetPerHour] = React.useState(saved_settings?.target_per_hour ?? '');
     const [window_minutes, setWindowMinutes] = React.useState(saved_settings?.window_minutes ?? '60');
     const clockWin = useRealClockWindow(window_minutes);
@@ -346,9 +353,11 @@ const Terminal = observer(({ handleTabChange }: TTerminalProps) => {
                     raw_xml: raw_xml.length <= TERMINAL_XML_MAX_CHARS ? raw_xml : '',
                     config,
                     rotate_after_burst,
+                    auto_switch_best,
                     scan_all_vols,
                     alternate_markets,
                     alternate_trigger,
+                    hourly_target_enabled,
                     target_per_hour,
                     window_minutes,
                     target_per_min,
@@ -370,9 +379,11 @@ const Terminal = observer(({ handleTabChange }: TTerminalProps) => {
         raw_xml,
         config,
         rotate_after_burst,
+        auto_switch_best,
         scan_all_vols,
         alternate_markets,
         alternate_trigger,
+        hourly_target_enabled,
         target_per_hour,
         window_minutes,
         target_per_min,
@@ -730,13 +741,37 @@ const Terminal = observer(({ handleTabChange }: TTerminalProps) => {
         run_panel.setActiveTabIndex(run_panel_tabs.TRANSACTIONS);
     };
 
+    const scanAndPickBestMarket = React.useCallback(async () => {
+        setIsScanningBest(true);
+        try {
+            const ranked = await scanBestMarkets(vol_markets, config.contractType, config.prediction || 4, 60);
+            const best = ranked[0] || null;
+            if (best) {
+                setBestMarketInfo(best);
+                setConfig(prev => ({ ...prev, symbol: best.market.symbol }));
+                logTerm(
+                    `Best market: ${best.market.display_name} (${best.edgePct.toFixed(1)}% ${best.edgeLabel})`,
+                    'ok'
+                );
+            }
+            return best;
+        } finally {
+            setIsScanningBest(false);
+        }
+    }, [config.contractType, config.prediction, logTerm, vol_markets]);
+
     const handleRunClick = async () => {
         setInstQueueMode(false);
         inst_queue_ref.current = false;
         setActiveInstId(null);
         active_inst_ref.current = null;
         armSession();
-        await loadAndRun(current_market, 'Start');
+        let targetMarket = current_market;
+        if (auto_switch_best) {
+            const best = await scanAndPickBestMarket();
+            if (best) targetMarket = best.market;
+        }
+        await loadAndRun(targetMarket, auto_switch_best ? 'Best Market Start' : 'Start');
     };
 
     const handleRunSingleInstant = async (card: TInstantStrategyCard) => {
@@ -877,7 +912,7 @@ const Terminal = observer(({ handleTabChange }: TTerminalProps) => {
             });
             return;
         }
-        if (target_per_hour !== '' && Number.isFinite(tph) && tph > 0 && currentWindowProfit >= tph) {
+        if (hourly_target_enabled && target_per_hour !== '' && Number.isFinite(tph) && tph > 0 && currentWindowProfit >= tph) {
             pauseForWindow(
                 `Target / ${window_minutes || 60}m reached (${showMoney(currentWindowProfit, currency, true)} / ${showMoney(tph, currency, true)})`,
                 currentWindowProfit
@@ -945,25 +980,34 @@ const Terminal = observer(({ handleTabChange }: TTerminalProps) => {
             }
         }
 
-        // Optional Runner market rotation
+        // Optional Runner market rotation (best-market scan OR round-robin)
         const shouldRotate =
             !active_inst_ref.current &&
-            (scan_all_vols || alternate_markets) &&
-            active_pool.length > 1 &&
+            (auto_switch_best || scan_all_vols || alternate_markets) &&
             (alternate_trigger === 'every_trade' ||
                 (alternate_trigger === 'on_loss' && !lastWon) ||
                 (alternate_trigger === 'after_2_losses' && !lastWon && loss_streak_ref.current >= 2));
 
         if (shouldRotate && !switching_ref.current) {
             if (!lastWon && alternate_trigger === 'after_2_losses') loss_streak_ref.current = 0;
-            const nextIdx = (market_idx + 1) % active_pool.length;
-            const nextMkt = active_pool[nextIdx];
-            setMarketIdx(nextIdx);
-            setConfig(prev => ({ ...prev, symbol: nextMkt.symbol }));
-            const modeLabel = scan_all_vols ? 'Scan Volatilities' : 'Alternate Market';
-            setTimeout(() => {
-                if (user_wants_running_ref.current && !switching_ref.current) loadAndRun(nextMkt, modeLabel);
-            }, 300);
+            if (auto_switch_best) {
+                setTimeout(async () => {
+                    if (!user_wants_running_ref.current || switching_ref.current) return;
+                    const best = await scanAndPickBestMarket();
+                    if (best && user_wants_running_ref.current && !switching_ref.current) {
+                        loadAndRun(best.market, `Best (${best.edgePct.toFixed(0)}% ${best.edgeLabel})`);
+                    }
+                }, 300);
+            } else if (active_pool.length > 1) {
+                const nextIdx = (market_idx + 1) % active_pool.length;
+                const nextMkt = active_pool[nextIdx];
+                setMarketIdx(nextIdx);
+                setConfig(prev => ({ ...prev, symbol: nextMkt.symbol }));
+                const modeLabel = scan_all_vols ? 'Scan Volatilities' : 'Alternate Market';
+                setTimeout(() => {
+                    if (user_wants_running_ref.current && !switching_ref.current) loadAndRun(nextMkt, modeLabel);
+                }, 300);
+            }
         }
     }, [
         transactions.transactions,
@@ -971,9 +1015,11 @@ const Terminal = observer(({ handleTabChange }: TTerminalProps) => {
         active_pool,
         alternate_markets,
         alternate_trigger,
+        auto_switch_best,
         config.stopLoss,
         config.takeProfit,
         currency,
+        hourly_target_enabled,
         launchInstantCard,
         loadAndRun,
         logTerm,
@@ -982,6 +1028,7 @@ const Terminal = observer(({ handleTabChange }: TTerminalProps) => {
         pauseForWindow,
         rotate_after_burst,
         scan_all_vols,
+        scanAndPickBestMarket,
         stopSafely,
         target_per_hour,
         target_per_min,
@@ -1324,6 +1371,8 @@ const Terminal = observer(({ handleTabChange }: TTerminalProps) => {
                     <DigitCirclesAnalysis
                         symbol={config.symbol}
                         selectedPrediction={config.prediction}
+                        tradeType={config.tradeType}
+                        contractType={config.contractType}
                         onSelectDigit={d => {
                             setConfig(prev => ({ ...prev, prediction: String(d) }));
                             botNotification(localize('Prediction set to {{d}}', { d }));
@@ -1896,6 +1945,29 @@ const Terminal = observer(({ handleTabChange }: TTerminalProps) => {
 
                             <div className='bot-terminal__toggles'>
                                 <label className='bot-terminal__toggle'>
+                                    <input
+                                        type='checkbox'
+                                        checked={auto_switch_best}
+                                        onChange={e => {
+                                            const checked = e.target.checked;
+                                            setAutoSwitchBest(checked);
+                                            if (checked) scanAndPickBestMarket();
+                                        }}
+                                    />
+                                    <span>
+                                        {localize('Auto-Switch Best Market')}
+                                        {best_market_info ? ` (${best_market_info.market.symbol} · ${best_market_info.edgePct.toFixed(0)}%)` : ''}
+                                    </span>
+                                </label>
+                                <button
+                                    type='button'
+                                    className='bot-terminal__link-btn'
+                                    disabled={is_scanning_best}
+                                    onClick={scanAndPickBestMarket}
+                                >
+                                    {is_scanning_best ? localize('Scanning...') : localize('Scan Best')}
+                                </button>
+                                <label className='bot-terminal__toggle'>
                                     <input type='checkbox' checked={scan_all_vols} onChange={e => { setScanAllVols(e.target.checked); setMarketIdx(0); }} />
                                     <span>{localize('Scan All Volatilities')} ({vol_markets.length}) <small className='bot-terminal__opt'>{localize('optional')}</small></span>
                                 </label>
@@ -1903,13 +1975,17 @@ const Terminal = observer(({ handleTabChange }: TTerminalProps) => {
                                     <input type='checkbox' checked={alternate_markets} onChange={e => setAlternateMarkets(e.target.checked)} />
                                     <span>{localize('Alternate Markets')} <small className='bot-terminal__opt'>{localize('optional')}</small></span>
                                 </label>
-                                {(scan_all_vols || alternate_markets) && (
+                                {(auto_switch_best || scan_all_vols || alternate_markets) && (
                                     <select className='bot-terminal__mini-select' value={alternate_trigger} onChange={e => setAlternateTrigger(e.target.value as TAlternateTrigger)}>
                                         <option value='every_trade'>{localize('Switch every trade')}</option>
                                         <option value='on_loss'>{localize('Switch on loss')}</option>
                                         <option value='after_2_losses'>{localize('Switch after 2 losses')}</option>
                                     </select>
                                 )}
+                                <label className='bot-terminal__toggle'>
+                                    <input type='checkbox' checked={hourly_target_enabled} onChange={e => setHourlyTargetEnabled(e.target.checked)} />
+                                    <span>{localize('Hourly Targets')}</span>
+                                </label>
                                 <label className='bot-terminal__toggle'>
                                     <input type='checkbox' checked={always_run} onChange={e => setAlwaysRun(e.target.checked)} />
                                     <span>{localize('Always-Run')}</span>
@@ -1922,12 +1998,12 @@ const Terminal = observer(({ handleTabChange }: TTerminalProps) => {
                             {show_advanced && (
                                 <div className='bot-terminal__advanced-grid'>
                                     <label className='bot-terminal__field'>
-                                        <span>{localize('Target / Hour')}</span>
-                                        <input type='number' min='0' step='0.01' placeholder={localize('Optional')} value={target_per_hour} onChange={e => setTargetPerHour(e.target.value)} />
+                                        <span>{localize('Target / Hour')} ({hourly_target_enabled ? 'ON' : 'OFF'})</span>
+                                        <input type='number' min='0' step='0.01' placeholder={localize('Optional')} disabled={!hourly_target_enabled} value={target_per_hour} onChange={e => setTargetPerHour(e.target.value)} />
                                     </label>
                                     <label className='bot-terminal__field'>
                                         <span>{localize('Window (min)')}</span>
-                                        <input type='number' min='1' max='1440' step='1' placeholder='60' value={window_minutes} onChange={e => setWindowMinutes(e.target.value)} />
+                                        <input type='number' min='1' max='1440' step='1' placeholder='60' disabled={!hourly_target_enabled} value={window_minutes} onChange={e => setWindowMinutes(e.target.value)} />
                                     </label>
                                     <label className='bot-terminal__field'>
                                         <span>{localize('Target / Minute')}</span>
@@ -1975,6 +2051,8 @@ const Terminal = observer(({ handleTabChange }: TTerminalProps) => {
                             <DigitCirclesAnalysis
                                 symbol={config.symbol}
                                 selectedPrediction={config.prediction}
+                                tradeType={config.tradeType}
+                                contractType={config.contractType}
                                 onSelectDigit={d => {
                                     setConfig(prev => ({ ...prev, prediction: String(d) }));
                                     botNotification(localize('Prediction set to {{d}}', { d }));

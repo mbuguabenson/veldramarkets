@@ -2,13 +2,18 @@
 import React from 'react';
 import classNames from 'classnames';
 import { api_base } from '@/external/bot-skeleton';
+import DigitsDistributionBars from '@/components/digits-distribution-bars';
 import { onApiMessage, onConnectionRestored } from '@/external/bot-skeleton/services/api/connection-bus';
 import { localize } from '@deriv-com/translations';
 
 type TDigitCirclesProps = {
     symbol: string;
     selectedPrediction?: string;
+    tradeType?: string;
+    contractType?: string;
+    showBarsDefault?: boolean;
     onSelectDigit?: (digit: number) => void;
+    onTickUpdate?: (info: { quote: string; lastDigit: number }) => void;
 };
 
 const SAMPLE_SIZES = [25, 50, 100, 250, 500, 1000];
@@ -20,9 +25,23 @@ const getLastDigit = (price: number, pipSize: number): number => {
     return Number.isFinite(num) ? num : 0;
 };
 
-const DigitCirclesAnalysis = ({ symbol, selectedPrediction, onSelectDigit }: TDigitCirclesProps) => {
+const DigitCirclesAnalysis = ({
+    symbol,
+    selectedPrediction,
+    tradeType,
+    contractType,
+    showBarsDefault = true,
+    onSelectDigit,
+    onTickUpdate,
+}: TDigitCirclesProps) => {
     const [sample_size, setSampleSize] = React.useState(100);
-    const [barrier, setBarrier] = React.useState(4);
+    const [barrier, setBarrier] = React.useState(() => {
+        const p = Number(selectedPrediction);
+        return selectedPrediction !== undefined && selectedPrediction !== '' && Number.isFinite(p)
+            ? Math.max(0, Math.min(9, Math.floor(p)))
+            : 4;
+    });
+    const [show_bars, setShowBars] = React.useState(showBarsDefault);
     const [digits, setDigits] = React.useState<number[]>([]);
     const [last_quote, setLastQuote] = React.useState<string>('--');
     const [rise_fall, setRiseFall] = React.useState<{ rise: number; fall: number }>({ rise: 0, fall: 0 });
@@ -31,6 +50,16 @@ const DigitCirclesAnalysis = ({ symbol, selectedPrediction, onSelectDigit }: TDi
     const pip_size_ref = React.useRef<number>(2);
     const prev_quote_ref = React.useRef<number | null>(null);
     const sub_id_ref = React.useRef<string | null>(null);
+    const on_tick_ref = React.useRef(onTickUpdate);
+    on_tick_ref.current = onTickUpdate;
+
+    React.useEffect(() => {
+        if (selectedPrediction === undefined || selectedPrediction === '') return;
+        const p = Number(selectedPrediction);
+        if (Number.isFinite(p)) {
+            setBarrier(Math.max(0, Math.min(9, Math.floor(p))));
+        }
+    }, [selectedPrediction]);
 
     React.useEffect(() => {
         if (!symbol) return;
@@ -52,7 +81,9 @@ const DigitCirclesAnalysis = ({ symbol, selectedPrediction, onSelectDigit }: TDi
             }
             sub_id_ref.current = data.tick.id || sub_id_ref.current;
             const digit = getLastDigit(quote, pip_size_ref.current);
-            setLastQuote(quote.toFixed(pip_size_ref.current));
+            const quoteStr = quote.toFixed(pip_size_ref.current);
+            setLastQuote(quoteStr);
+            on_tick_ref.current?.({ quote: quoteStr, lastDigit: digit });
 
             if (prev_quote_ref.current !== null && quote !== prev_quote_ref.current) {
                 const up = quote > prev_quote_ref.current;
@@ -95,7 +126,9 @@ const DigitCirclesAnalysis = ({ symbol, selectedPrediction, onSelectDigit }: TDi
                 if (prices.length > 0) {
                     const last = prices[prices.length - 1];
                     prev_quote_ref.current = last;
-                    setLastQuote(last.toFixed(pip_size_ref.current));
+                    const quoteStr = last.toFixed(pip_size_ref.current);
+                    setLastQuote(quoteStr);
+                    on_tick_ref.current?.({ quote: quoteStr, lastDigit: getLastDigit(last, pip_size_ref.current) });
                 }
                 let r = 0;
                 let f = 0;
@@ -198,6 +231,60 @@ const DigitCirclesAnalysis = ({ symbol, selectedPrediction, onSelectDigit }: TDi
     const differCount = Math.max(0, digits.length - matchCount);
     const rfTotal = rise_fall.rise + rise_fall.fall || 1;
 
+    // Active trade-type frequency summary
+    const activeTradeFreq = React.useMemo(() => {
+        const ct = (contractType || '').toUpperCase();
+        const tt = (tradeType || '').toLowerCase();
+        const n = digits.length || 1;
+
+        if (ct === 'DIGITEVEN') {
+            return { label: 'EVEN', count: evenCount, total: digits.length, pct: (evenCount / n) * 100, tone: 'pos' };
+        }
+        if (ct === 'DIGITODD') {
+            return { label: 'ODD', count: oddCount, total: digits.length, pct: (oddCount / n) * 100, tone: 'neg' };
+        }
+        if (ct === 'DIGITOVER') {
+            return { label: `OVER ${barrier}`, count: overCount, total: digits.length, pct: (overCount / n) * 100, tone: 'pos' };
+        }
+        if (ct === 'DIGITUNDER') {
+            return { label: `UNDER ${barrier}`, count: underCount, total: digits.length, pct: (underCount / n) * 100, tone: 'neg' };
+        }
+        if (ct === 'DIGITMATCH') {
+            return { label: `MATCH ${barrier}`, count: matchCount, total: digits.length, pct: (matchCount / n) * 100, tone: 'match' };
+        }
+        if (ct === 'DIGITDIFF') {
+            return { label: `DIFFER ${barrier}`, count: differCount, total: digits.length, pct: (differCount / n) * 100, tone: 'pos' };
+        }
+        if (ct === 'CALL' || ct === 'CALLE') {
+            const rfCnt = rise_fall.rise + rise_fall.fall;
+            return { label: 'RISE', count: rise_fall.rise, total: rfCnt, pct: (rise_fall.rise / rfTotal) * 100, tone: 'pos' };
+        }
+        if (ct === 'PUT' || ct === 'PUTE') {
+            const rfCnt = rise_fall.rise + rise_fall.fall;
+            return { label: 'FALL', count: rise_fall.fall, total: rfCnt, pct: (rise_fall.fall / rfTotal) * 100, tone: 'neg' };
+        }
+        if (tt === 'evenodd') {
+            const pickEven = evenCount >= oddCount;
+            const c = pickEven ? evenCount : oddCount;
+            return { label: pickEven ? 'EVEN (lead)' : 'ODD (lead)', count: c, total: digits.length, pct: (c / n) * 100, tone: pickEven ? 'pos' : 'neg' };
+        }
+        if (tt === 'overunder') {
+            const pickOver = overCount >= underCount;
+            const c = pickOver ? overCount : underCount;
+            return { label: pickOver ? `OVER ${barrier} (lead)` : `UNDER ${barrier} (lead)`, count: c, total: digits.length, pct: (c / n) * 100, tone: pickOver ? 'pos' : 'neg' };
+        }
+        if (tt === 'matchesdiffers') {
+            return { label: `MATCH ${barrier}`, count: matchCount, total: digits.length, pct: (matchCount / n) * 100, tone: 'match' };
+        }
+        if (tt === 'callput' || tt === 'callputequal' || tt === 'highlow') {
+            const pickRise = rise_fall.rise >= rise_fall.fall;
+            const c = pickRise ? rise_fall.rise : rise_fall.fall;
+            const rfCnt = rise_fall.rise + rise_fall.fall;
+            return { label: pickRise ? 'RISE (lead)' : 'FALL (lead)', count: c, total: rfCnt, pct: (c / rfTotal) * 100, tone: pickRise ? 'pos' : 'neg' };
+        }
+        return null;
+    }, [contractType, tradeType, digits.length, evenCount, oddCount, overCount, underCount, matchCount, differCount, barrier, rise_fall, rfTotal]);
+
     const recent20 = digits.slice(-20);
 
     return (
@@ -206,8 +293,7 @@ const DigitCirclesAnalysis = ({ symbol, selectedPrediction, onSelectDigit }: TDi
                 <div>
                     <strong>{localize('Digit Circles & Frequency Analysis')}</strong>
                     <span className='digit-analysis__sub'>
-                        {symbol} · {localize('Spot')}: <b>{last_quote}</b> · {digits.length} {localize('ticks')} ·{' '}
-                        {localize('Barrier')}: <b>{barrier}</b>
+                        {symbol} · {digits.length} {localize('ticks')} · {localize('Barrier')}: <b>{barrier}</b>
                     </span>
                 </div>
                 <div className='digit-analysis__controls'>
@@ -231,7 +317,35 @@ const DigitCirclesAnalysis = ({ symbol, selectedPrediction, onSelectDigit }: TDi
                             ))}
                         </select>
                     </label>
+                    <button
+                        type='button'
+                        className='bot-terminal__link-btn'
+                        onClick={() => setShowBars(prev => !prev)}
+                    >
+                        {show_bars ? localize('Hide Bars') : localize('Show Bars')}
+                    </button>
                 </div>
+            </div>
+
+            {/* Live Spot Price, Last Digit & Active Trade Type Frequency Strip */}
+            <div className='digit-analysis__live-strip'>
+                <div className='digit-live-tile'>
+                    <span>{localize('Market Price')}</span>
+                    <strong>{last_quote}</strong>
+                </div>
+                <div className='digit-live-tile digit-live-tile--digit'>
+                    <span>{localize('Last Digit')}</span>
+                    <strong>{currentDigit !== null ? currentDigit : '—'}</strong>
+                </div>
+                {activeTradeFreq && (
+                    <div className={classNames('digit-live-tile', `digit-live-tile--${activeTradeFreq.tone}`)}>
+                        <span>{localize('Trade Frequency')} · {activeTradeFreq.label}</span>
+                        <strong>
+                            {activeTradeFreq.pct.toFixed(1)}%
+                            <small> ({activeTradeFreq.count}/{activeTradeFreq.total})</small>
+                        </strong>
+                    </div>
+                )}
             </div>
 
             {error_msg && <div className='digit-analysis__error'>{error_msg}</div>}
@@ -349,6 +463,21 @@ const DigitCirclesAnalysis = ({ symbol, selectedPrediction, onSelectDigit }: TDi
                             </div>
                         </div>
                     </div>
+
+                    {/* Beautiful Digits Distribution Bars Card */}
+                    {show_bars && (
+                        <DigitsDistributionBars
+                            symbol={symbol}
+                            digits={digits}
+                            barrier={barrier}
+                            spot={last_quote}
+                            compact
+                            onSelectDigit={d => {
+                                setBarrier(d);
+                                onSelectDigit?.(d);
+                            }}
+                        />
+                    )}
 
                     {/* Last 20 Digits Tape */}
                     <div className='digit-analysis__tape'>

@@ -740,6 +740,64 @@
             font-size: 1rem;
             margin-inline-end: 0.3rem;
         }
+
+        &__live-strip {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(11.5rem, 1fr));
+            gap: 0.65rem;
+        }
+    }
+
+    .digit-live-tile {
+        display: flex;
+        flex-direction: column;
+        gap: 0.15rem;
+        padding: 0.65rem 0.9rem;
+        border-radius: 1rem;
+        background: rgba(255, 255, 255, 0.045);
+        border: 1px solid rgba(148, 163, 184, 0.22);
+        font-variant-numeric: tabular-nums;
+
+        span {
+            font-size: 0.96rem;
+            font-weight: 600;
+            color: var(--text-less-prominent, #94a3b8);
+        }
+
+        strong {
+            font-size: 1.45rem;
+            font-weight: 800;
+            color: var(--text-prominent, #f8fafc);
+
+            small {
+                font-size: 1.05rem;
+                font-weight: 600;
+                opacity: 0.8;
+            }
+        }
+
+        &--digit {
+            border-color: rgba(249, 115, 22, 0.42);
+            strong { color: #f97316; }
+        }
+
+        &--pos {
+            border-color: rgba(16, 185, 129, 0.42);
+            background: rgba(16, 185, 129, 0.1);
+            strong { color: #10b981; }
+        }
+
+        &--neg {
+            border-color: rgba(239, 68, 68, 0.42);
+            background: rgba(239, 68, 68, 0.1);
+            strong { color: #ef4444; }
+        }
+
+        &--match {
+            border-color: rgba(234, 179, 8, 0.42);
+            background: rgba(234, 179, 8, 0.1);
+            strong { color: #eab308; }
+        }
     }
 
     .legend-dot {
