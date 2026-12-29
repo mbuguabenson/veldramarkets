@@ -2,7 +2,7 @@
 import React from 'react';
 import classNames from 'classnames';
 import { api_base } from '@/external/bot-skeleton';
-import { onApiMessage } from '@/external/bot-skeleton/services/api/connection-bus';
+import { onApiMessage, onConnectionRestored } from '@/external/bot-skeleton/services/api/connection-bus';
 import { localize } from '@deriv-com/translations';
 
 type TDigitCirclesProps = {
@@ -140,9 +140,22 @@ const DigitCirclesAnalysis = ({ symbol, selectedPrediction, onSelectDigit }: TDi
 
         loadHistory();
 
+        const restoreSub = onConnectionRestored(() => {
+            if (!cancelled) {
+                sub_id_ref.current = null;
+                loadHistory();
+            }
+        });
+
         return () => {
             cancelled = true;
             sub?.unsubscribe?.();
+            restoreSub?.unsubscribe?.();
+            if (sub_id_ref.current && api_base.api?.connection?.readyState === 1) {
+                const forgetId = sub_id_ref.current;
+                sub_id_ref.current = null;
+                Promise.resolve(api_base.api.send({ forget: forgetId })).catch(() => {});
+            }
         };
     }, [symbol, sample_size]);
 

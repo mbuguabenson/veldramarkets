@@ -74,10 +74,13 @@ const router = createBrowserRouter(
 function App() {
     // Handle account switching via URL parameter
     useAccountSwitching();
+    const oauthHandledRef = React.useRef(false);
 
     React.useEffect(() => {
+        if (oauthHandledRef.current) return;
         const urlParams = new URLSearchParams(window.location.search);
         if (!urlParams.has('code')) return;
+        oauthHandledRef.current = true;
 
         const handleCallback = async () => {
             try {

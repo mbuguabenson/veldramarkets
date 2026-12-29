@@ -52,26 +52,51 @@ export const getReconnectDelay = attempt => Math.min(1000 * 2 ** attempt, 30000)
 
 /**
  * Pings the server. A socket can stay "open" after the network has gone, so no reply means dead.
+ * Uses generous timeouts, pauses checks while the tab is hidden (browsers throttle background timers),
+ * and requires two consecutive missed pings before tearing down the socket.
  */
-export const startHeartbeat = (api, onDead, interval = 20000, timeout = 10000) => {
+export const startHeartbeat = (api, onDead, interval = 30000, timeout = 20000) => {
     const socket = api.connection;
     let reply_timer = null;
+    let missed_pings = 0;
+    let stopped = false;
+    let dead_fired = false;
+
     const ping_timer = setInterval(() => {
-        if (socket.readyState !== 1 || reply_timer) return;
+        if (stopped || socket.readyState !== 1 || reply_timer) return;
+        // Browsers throttle timers in background tabs; don't mistake throttling for a dead socket.
+        if (typeof document !== 'undefined' && document.hidden) {
+            missed_pings = 0;
+            return;
+        }
         reply_timer = setTimeout(() => {
-            stop();
-            onDead();
+            reply_timer = null;
+            if (stopped || (typeof document !== 'undefined' && document.hidden)) return;
+            missed_pings += 1;
+            if (missed_pings >= 2 && !dead_fired) {
+                dead_fired = true;
+                stop();
+                onDead();
+            }
         }, timeout);
         const alive = () => {
-            clearTimeout(reply_timer);
-            reply_timer = null;
+            missed_pings = 0;
+            if (reply_timer) {
+                clearTimeout(reply_timer);
+                reply_timer = null;
+            }
         };
         // An error reply still proves the link works.
         Promise.resolve(api.send({ ping: 1 })).then(alive, alive);
     }, interval);
+
     const stop = () => {
+        stopped = true;
         clearInterval(ping_timer);
-        clearTimeout(reply_timer);
+        if (reply_timer) {
+            clearTimeout(reply_timer);
+            reply_timer = null;
+        }
     };
     socket.addEventListener('close', stop);
     return stop;

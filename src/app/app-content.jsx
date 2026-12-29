@@ -7,7 +7,9 @@ import useLiveChat from '@/components/chat/useLiveChat';
 import ChunkLoader from '@/components/loader/chunk-loader';
 import { getUrlBase } from '@/components/shared';
 import TransactionDetailsModal from '@/components/transaction-details';
+import TradeTargetModal from '@/components/trade-target-modal';
 import { api_base, ApiHelpers, ServerTime } from '@/external/bot-skeleton';
+import { onApiMessage } from '@/external/bot-skeleton/services/api/connection-bus';
 import { CONNECTION_STATUS } from '@/external/bot-skeleton/services/api/observables/connection-status-stream';
 import { useApiBase } from '@/hooks/useApiBase';
 import useDevMode from '@/hooks/useDevMode';
@@ -92,32 +94,32 @@ const AppContent = observer(() => {
         html?.setAttribute('dir', current_language.toLowerCase() === 'ar' ? 'rtl' : 'ltr');
     }, [current_language, html]);
 
-    const handleMessage = React.useCallback(
-        ({ data }) => {
-            if (data?.msg_type === 'proposal_open_contract' && !data?.error) {
-                const { proposal_open_contract } = data;
-                if (
-                    proposal_open_contract?.status !== 'open' &&
-                    !recovered_transactions?.includes(proposal_open_contract?.contract_id)
-                ) {
-                    recoverPendingContracts(proposal_open_contract);
-                }
+    const recovered_ref = React.useRef(recovered_transactions);
+    recovered_ref.current = recovered_transactions;
+    const recover_fn_ref = React.useRef(recoverPendingContracts);
+    recover_fn_ref.current = recoverPendingContracts;
+
+    const handleMessage = React.useCallback(({ data }) => {
+        if (data?.msg_type === 'proposal_open_contract' && !data?.error) {
+            const { proposal_open_contract } = data;
+            if (
+                proposal_open_contract?.status !== 'open' &&
+                !recovered_ref.current?.includes(proposal_open_contract?.contract_id)
+            ) {
+                recover_fn_ref.current(proposal_open_contract);
             }
-        },
-        [recovered_transactions, recoverPendingContracts]
-    );
+        }
+    }, []);
 
     React.useEffect(() => {
         setSmartChartsPublicPath(getUrlBase('/js/smartcharts/'));
     }, []);
 
     React.useEffect(() => {
-        // Check if api is initialized and then subscribe to the api messages
-        // Also we should only subscribe to the messages once user is logged in
-        // And is not already subscribed to the messages
-        if (!is_subscribed_to_msg_listener.current && client.is_logged_in && is_api_initialized && api_base?.api) {
+        // Subscribe once via connection-bus so the listener survives WebSocket reconnects without churning
+        if (!is_subscribed_to_msg_listener.current && client.is_logged_in && is_api_initialized) {
             is_subscribed_to_msg_listener.current = true;
-            msg_listener.current = api_base.api.onMessage()?.subscribe(handleMessage);
+            msg_listener.current = onApiMessage(handleMessage);
         }
         return () => {
             if (is_subscribed_to_msg_listener.current && msg_listener.current) {
@@ -125,7 +127,7 @@ const AppContent = observer(() => {
                 msg_listener.current.unsubscribe?.();
             }
         };
-    }, [is_api_initialized, client.is_logged_in, client.loginid, handleMessage, connectionStatus]);
+    }, [is_api_initialized, client.is_logged_in, handleMessage]);
 
     const init = () => {
         ServerTime.init(common);
@@ -177,7 +179,6 @@ const AppContent = observer(() => {
     React.useEffect(() => {
         if (is_api_initialized) {
             init();
-            setIsLoading(true);
             if (!client.is_logged_in) {
                 changeActiveSymbolLoadingState();
             }
@@ -213,6 +214,7 @@ const AppContent = observer(() => {
                             <BotBuilder />
                             <BotStopped />
                             <TransactionDetailsModal />
+                            <TradeTargetModal />
                             <ToastContainer limit={3} draggable={false} />
                         </div>
                     </ThemeProvider>

@@ -3,7 +3,9 @@ import React from 'react';
 import classNames from 'classnames';
 import { observer } from 'mobx-react-lite';
 import { botNotification } from '@/components/bot-notification/bot-notification';
+import { emitTradeTargetResult } from '@/components/trade-target-modal';
 import { DBOT_TABS } from '@/constants/bot-contents';
+import { MASKED_BALANCE, useBalanceVisibility } from '@/utils/balance-visibility';
 import { contract_stages } from '@/constants/contract-stage';
 import { run_panel as run_panel_tabs } from '@/constants/run-panel';
 import { api_base, MessageTypes, observer as globalObserver } from '@/external/bot-skeleton';
@@ -193,6 +195,7 @@ const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 const Terminal = observer(({ handleTabChange }: TTerminalProps) => {
     const { run_panel, transactions, journal, summary_card, client, blockly_store, save_modal } = useStore();
     const is_online = useNavigatorOnline();
+    const { isBalanceHidden } = useBalanceVisibility();
 
     const [conn_status, setConnStatus] = React.useState(connectionStatus$.getValue());
     const [view_tab, setViewTab] = React.useState<TViewTab>('runner');
@@ -774,10 +777,32 @@ const Terminal = observer(({ handleTabChange }: TTerminalProps) => {
 
         if (config.takeProfit !== '' && Number.isFinite(tp) && tp > 0 && total_profit >= tp && !inst_queue_ref.current) {
             stopSafely(`Take Profit reached (${formatMoney(total_profit, currency, true)}).`, true);
+            emitTradeTargetResult({
+                type: 'tp',
+                profit: total_profit,
+                currency,
+                target: tp,
+                reason: `Take Profit target of ${formatMoney(tp, currency)} reached!`,
+                runs: stats.number_of_runs,
+                wins: stats.won_contracts,
+                losses: stats.lost_contracts,
+                onReset: () => run_panel.clearStat(),
+            });
             return;
         }
         if (config.stopLoss !== '' && Number.isFinite(sl) && sl > 0 && total_profit <= -sl && !inst_queue_ref.current) {
             stopSafely(`Stop Loss reached (${formatMoney(total_profit, currency, true)}).`, true);
+            emitTradeTargetResult({
+                type: 'sl',
+                profit: total_profit,
+                currency,
+                target: sl,
+                reason: `Stop Loss limit of ${formatMoney(sl, currency)} reached.`,
+                runs: stats.number_of_runs,
+                wins: stats.won_contracts,
+                losses: stats.lost_contracts,
+                onReset: () => run_panel.clearStat(),
+            });
             return;
         }
         if (target_per_hour !== '' && Number.isFinite(tph) && tph > 0 && currentWindowProfit >= tph) {
@@ -785,14 +810,44 @@ const Terminal = observer(({ handleTabChange }: TTerminalProps) => {
                 `Target / ${window_minutes || 60}m reached (${formatMoney(currentWindowProfit, currency, true)} / ${formatMoney(tph, currency, true)})`,
                 currentWindowProfit
             );
+            emitTradeTargetResult({
+                type: 'tp',
+                profit: currentWindowProfit,
+                currency,
+                target: tph,
+                reason: `Window target (${window_minutes || 60}m) achieved! Bot paused until next window.`,
+                runs: stats.number_of_runs,
+                wins: stats.won_contracts,
+                losses: stats.lost_contracts,
+            });
             return;
         }
         if (target_per_min !== '' && Number.isFinite(tpm) && tpm > 0 && profitMin >= tpm) {
             stopSafely(`Per-Minute Target reached (${formatMoney(profitMin, currency, true)} / min).`, true);
+            emitTradeTargetResult({
+                type: 'tp',
+                profit: profitMin,
+                currency,
+                target: tpm,
+                reason: `Per-minute profit target of ${formatMoney(tpm, currency)} reached!`,
+                runs: stats.number_of_runs,
+                wins: stats.won_contracts,
+                losses: stats.lost_contracts,
+            });
             return;
         }
         if (max_loss_streak !== '' && Number.isFinite(mls) && mls > 0 && loss_streak_ref.current >= mls) {
             stopSafely(`Max consecutive losses reached (${loss_streak_ref.current}).`, true);
+            emitTradeTargetResult({
+                type: 'sl',
+                profit: total_profit,
+                currency,
+                reason: `Max consecutive losses (${loss_streak_ref.current}) reached — bot stopped safely.`,
+                runs: stats.number_of_runs,
+                wins: stats.won_contracts,
+                losses: stats.lost_contracts,
+                onReset: () => run_panel.clearStat(),
+            });
             return;
         }
 
@@ -1107,7 +1162,9 @@ const Terminal = observer(({ handleTabChange }: TTerminalProps) => {
                             <span className='bot-terminal__account-id'>
                                 {client.is_virtual ? 'DEMO' : 'REAL'} · {client.loginid}
                             </span>
-                            <strong className='bot-terminal__balance'>{formatMoney(client.balance, currency)}</strong>
+                            <strong className='bot-terminal__balance'>
+                                {isBalanceHidden ? `${MASKED_BALANCE} ${currency}` : formatMoney(client.balance, currency)}
+                            </strong>
                         </>
                     ) : (
                         <span className='bot-terminal__account-id'>{localize('Log in to trade')}</span>

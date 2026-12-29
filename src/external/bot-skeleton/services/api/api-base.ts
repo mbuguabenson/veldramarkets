@@ -67,6 +67,8 @@ class APIBase {
     common_store: CommonStore | undefined;
     reconnection_attempts: number = 0;
     reconnect_timer: ReturnType<typeof setTimeout> | null = null;
+    focus_reconnect_timer: ReturnType<typeof setTimeout> | null = null;
+    init_promise: Promise<void> | null = null;
     has_connected = false;
     has_started = false;
     detachSocket: (() => void) | null = null;
@@ -193,66 +195,89 @@ class APIBase {
     }
 
     async init(force_create_connection = false) {
-        this.has_started = true;
-        this.toggleRunButton(true);
-
-        if (this.reconnect_timer) {
-            clearTimeout(this.reconnect_timer);
-            this.reconnect_timer = null;
+        if (this.init_promise && !force_create_connection) {
+            return this.init_promise;
         }
+        const run = async () => {
+            this.has_started = true;
+            this.toggleRunButton(true);
 
-        if (this.api) {
-            this.unsubscribeAllSubscriptions();
-        }
-
-        // A deliberate (non-forced) init starts the retry delays again
-        if (!force_create_connection) {
-            this.reconnection_attempts = 0;
-        }
-
-        if (!this.api || this.api?.connection.readyState !== 1 || force_create_connection) {
-            if (this.api?.connection) {
-                ApiHelpers.disposeInstance();
-                setConnectionStatus(CONNECTION_STATUS.CLOSED);
-                // Detach first, so that closing on purpose does not trigger another reconnect
-                this.detachSocket?.();
-                this.api.disconnect();
+            if (this.reconnect_timer) {
+                clearTimeout(this.reconnect_timer);
+                this.reconnect_timer = null;
             }
 
-            try {
-                this.api = await generateDerivApiInstance();
-            } catch (error) {
-                console.error('[APIBase] Could not connect:', error);
-                this.scheduleReconnect();
+            const existingState = this.api?.connection?.readyState as number | undefined;
+            const isConnectingOrOpen = existingState === 0 || existingState === 1;
+
+            // Reuse an existing connecting or open socket unless explicitly forced
+            if (!force_create_connection && this.api && isConnectingOrOpen) {
+                this.reconnection_attempts = 0;
+                this.initEventListeners();
                 return;
             }
 
-            this.detachSocket?.();
-            this.attachSocket(this.api as TApiBaseApi);
+            if (this.api) {
+                this.unsubscribeAllSubscriptions();
+            }
 
-            // Store the current account ID used for this WebSocket connection
-            // This will be used to check if we need to regenerate the connection when the tab becomes active
-            const currentClientStore = globalObserver.getState('client.store');
-            if (currentClientStore) {
-                const active_login_id = getAccountId();
-                if (active_login_id) {
-                    currentClientStore.setWebSocketLoginId(active_login_id);
+            // A deliberate (non-forced) init starts the retry delays again
+            if (!force_create_connection) {
+                this.reconnection_attempts = 0;
+            }
+
+            if (!this.api || existingState !== 1 || force_create_connection) {
+                if (this.api?.connection) {
+                    ApiHelpers.disposeInstance();
+                    setConnectionStatus(CONNECTION_STATUS.CLOSED);
+                    // Detach first, so that closing on purpose does not trigger another reconnect
+                    this.detachSocket?.();
+                    this.api.disconnect();
+                }
+
+                try {
+                    this.api = await generateDerivApiInstance(force_create_connection);
+                } catch (error) {
+                    console.error('[APIBase] Could not connect:', error);
+                    this.scheduleReconnect();
+                    return;
+                }
+
+                this.detachSocket?.();
+                this.attachSocket(this.api as TApiBaseApi);
+
+                // Store the current account ID used for this WebSocket connection
+                // This will be used to check if we need to regenerate the connection when the tab becomes active
+                const currentClientStore = globalObserver.getState('client.store');
+                if (currentClientStore) {
+                    const active_login_id = getAccountId();
+                    if (active_login_id) {
+                        currentClientStore.setWebSocketLoginId(active_login_id);
+                    }
                 }
             }
-        }
 
-        const hasAccountID = V2GetActiveAccountId();
+            const hasAccountID = V2GetActiveAccountId();
 
-        if (!this.has_active_symbols && !hasAccountID) {
-            this.active_symbols_promise = this.getActiveSymbols().then(() => undefined);
-        }
+            if (!this.has_active_symbols && !hasAccountID) {
+                this.active_symbols_promise = this.getActiveSymbols().then(() => undefined);
+            }
 
-        this.initEventListeners();
+            this.initEventListeners();
 
-        if (this.time_interval) clearInterval(this.time_interval);
-        this.time_interval = null;
+            if (this.time_interval) clearInterval(this.time_interval);
+            this.time_interval = null;
 
-        chart_api.init().catch(error => console.error('[APIBase] Chart connection failed:', error));
+            chart_api.init().catch(error => console.error('[APIBase] Chart connection failed:', error));
+        };
+
+        const p = run().finally(() => {
+            if (this.init_promise === p) {
+                this.init_promise = null;
+            }
+        });
+        this.init_promise = p;
+        return p;
     }
 
     getConnectionStatus() {
@@ -268,12 +293,20 @@ class APIBase {
             clearTimeout(this.reconnect_timer);
             this.reconnect_timer = null;
         }
+        if (this.focus_reconnect_timer) {
+            clearTimeout(this.focus_reconnect_timer);
+            this.focus_reconnect_timer = null;
+        }
+        if (typeof window !== 'undefined') {
+            window.removeEventListener('online', this.reconnectIfNotConnected);
+            window.removeEventListener('focus', this.reconnectIfNotConnected);
+        }
         this.detachSocket?.();
         if (this.api) this.api.disconnect();
     }
 
     initEventListeners() {
-        if (window) {
+        if (typeof window !== 'undefined') {
             window.addEventListener('online', this.reconnectIfNotConnected);
             window.addEventListener('focus', this.reconnectIfNotConnected);
         }
@@ -286,12 +319,20 @@ class APIBase {
     }
 
     reconnectIfNotConnected = () => {
-        if (!this.has_started) return;
-        if (!this.api || (this.api.connection.readyState as number) > 1) {
-            // Back online or tab focused: retry now instead of waiting out the delay
-            this.reconnection_attempts = 0;
-            this.init(true).catch(() => this.scheduleReconnect());
-        }
+        if (!this.has_started || this.init_promise) return;
+        const state = this.api?.connection?.readyState as number | undefined;
+        // Skip if socket is already CONNECTING (0) or OPEN (1)
+        if (state === 0 || state === 1) return;
+        if (this.focus_reconnect_timer) return;
+        this.focus_reconnect_timer = setTimeout(() => {
+            this.focus_reconnect_timer = null;
+            if (!this.has_started || this.init_promise) return;
+            const currentState = this.api?.connection?.readyState as number | undefined;
+            if (!this.api || (currentState !== undefined && currentState > 1)) {
+                this.reconnection_attempts = 0;
+                this.init(true).catch(() => this.scheduleReconnect());
+            }
+        }, 750);
     };
 
     async authorizeAndSubscribe() {
@@ -402,10 +443,14 @@ class APIBase {
         } catch (e) {
             this.is_authorized = false;
             const code = (e as any)?.error?.code ?? (e as any)?.code;
-            if (['InvalidToken', 'AuthorizationRequired', 'DisabledClient', 'AccountDisabled'].includes(code)) {
+            if (['InvalidToken', 'DisabledClient', 'AccountDisabled'].includes(code)) {
                 clearAuthData();
                 setIsAuthorized(false);
                 globalObserver.emit('Error', e);
+            } else if (code === 'AuthorizationRequired') {
+                // Public fallback socket or expired session: clear stale login silently without looping
+                clearAuthData();
+                setIsAuthorized(false);
             } else {
                 // Temporary failure: keep the login and try again on a fresh connection
                 console.error('[APIBase] Authorization failed, will retry:', e);

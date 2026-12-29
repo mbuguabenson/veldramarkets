@@ -7,7 +7,8 @@ import { api_base } from '@/external/bot-skeleton/services/api/api-base';
 import { useApiBase } from '@/hooks/useApiBase';
 import { useStore } from '@/hooks/useStore';
 import { isDemoAccount } from '@/utils/account-helpers';
-import { Localize } from '@deriv-com/translations';
+import { MASKED_BALANCE, useBalanceVisibility } from '@/utils/balance-visibility';
+import { Localize, localize } from '@deriv-com/translations';
 import { TAccountSwitcher } from './common/types';
 import AccountInfoWrapper from './account-info-wrapper';
 import './account-switcher.scss';
@@ -17,6 +18,7 @@ const AccountSwitcher = observer(({ activeAccount }: TAccountSwitcher) => {
     const wrapperRef = useRef<HTMLDivElement>(null);
     const { accountList, activeLoginid } = useApiBase();
     const { client, run_panel } = useStore() ?? {};
+    const { isBalanceHidden, toggleBalanceVisibility } = useBalanceVisibility();
 
     const is_bot_running = run_panel?.is_running || api_base.is_running;
     const isSingleAccount = !accountList || accountList.length <= 1;
@@ -130,10 +132,52 @@ const AccountSwitcher = observer(({ activeAccount }: TAccountSwitcher) => {
                                 >
                                     {!currency ? (
                                         <Localize i18n_default_text='No currency assigned' />
+                                    ) : isBalanceHidden ? (
+                                        `${MASKED_BALANCE} ${getCurrencyDisplayCode(currency)}`
                                     ) : (
                                         `${balance} ${getCurrencyDisplayCode(currency)}`
                                     )}
                                 </p>
+                                {currency && (
+                                    <button
+                                        type='button'
+                                        className='acc-info__eye-btn'
+                                        aria-label={isBalanceHidden ? localize('Show balance') : localize('Hide balance')}
+                                        title={isBalanceHidden ? localize('Show balance') : localize('Hide balance')}
+                                        onClick={e => {
+                                            e.stopPropagation();
+                                            toggleBalanceVisibility();
+                                        }}
+                                        onKeyDown={e => {
+                                            if (e.key === 'Enter' || e.key === ' ') {
+                                                e.stopPropagation();
+                                            }
+                                        }}
+                                    >
+                                        {isBalanceHidden ? (
+                                            <svg width='15' height='15' viewBox='0 0 24 24' fill='none'>
+                                                <path
+                                                    d='M3 3l18 18M10.58 10.58a2 2 0 0 0 2.84 2.84M9.88 5.09A10.94 10.94 0 0 1 12 4.88c5 0 9.27 3.11 11 7.5a11.8 11.8 0 0 1-4.12 5.21M6.61 6.61A11.86 11.86 0 0 0 1 12.38c1.73 4.39 6 7.5 11 7.5 1.85 0 3.6-.42 5.16-1.17'
+                                                    stroke='currentColor'
+                                                    strokeWidth='1.9'
+                                                    strokeLinecap='round'
+                                                    strokeLinejoin='round'
+                                                />
+                                            </svg>
+                                        ) : (
+                                            <svg width='15' height='15' viewBox='0 0 24 24' fill='none'>
+                                                <path
+                                                    d='M1 12s4-7.5 11-7.5S23 12 23 12s-4 7.5-11 7.5S1 12 1 12Z'
+                                                    stroke='currentColor'
+                                                    strokeWidth='1.9'
+                                                    strokeLinecap='round'
+                                                    strokeLinejoin='round'
+                                                />
+                                                <circle cx='12' cy='12' r='3' stroke='currentColor' strokeWidth='1.9' />
+                                            </svg>
+                                        )}
+                                    </button>
+                                )}
                             </div>
                         )}
                     </div>
@@ -173,7 +217,11 @@ const AccountSwitcher = observer(({ activeAccount }: TAccountSwitcher) => {
                             </Text>
                             <Text size='xs' weight='bold' className='acc-dropdown__balance'>
                                 {account.currency ? (
-                                    `${account.balance} ${getCurrencyDisplayCode(account.currency)}`
+                                    isBalanceHidden ? (
+                                        `${MASKED_BALANCE} ${getCurrencyDisplayCode(account.currency)}`
+                                    ) : (
+                                        `${account.balance} ${getCurrencyDisplayCode(account.currency)}`
+                                    )
                                 ) : (
                                     <Localize i18n_default_text='No currency assigned' />
                                 )}

@@ -9,14 +9,26 @@ import { setActiveApi, startHeartbeat } from './connection-bus';
 let derivApiInstance = null;
 let derivApiPromise = null;
 let currentWebSocketURL = null;
+let stopActiveHeartbeat = null;
 
 /**
  * Clears the singleton instance (useful for logout or forced reconnection)
  */
 export const clearDerivApiInstance = () => {
+    if (stopActiveHeartbeat) {
+        try {
+            stopActiveHeartbeat();
+        } catch {
+            // ignore
+        }
+        stopActiveHeartbeat = null;
+    }
     if (derivApiInstance?.connection) {
         try {
-            derivApiInstance.connection.close();
+            const state = derivApiInstance.connection.readyState;
+            if (state === WebSocket.CONNECTING || state === WebSocket.OPEN) {
+                derivApiInstance.connection.close();
+            }
         } catch (error) {
             console.error('[DerivAPI] Error closing WebSocket:', error);
         }
@@ -85,17 +97,39 @@ export const generateDerivApiInstance = async (forceNew = false) => {
             derivApiInstance = deriv_api;
             setActiveApi(deriv_api);
 
-            startHeartbeat(deriv_api, () => {
+            if (stopActiveHeartbeat) {
+                stopActiveHeartbeat();
+                stopActiveHeartbeat = null;
+            }
+            let closeReported = false;
+            stopActiveHeartbeat = startHeartbeat(deriv_api, () => {
+                if (closeReported) return;
                 console.warn('[DerivAPI] No reply to ping, dropping the connection');
-                deriv_socket.close();
-                // A dead link can take minutes to report "close", so report it now.
-                deriv_socket.dispatchEvent(new Event('close'));
+                try {
+                    deriv_socket.close();
+                } catch {
+                    // ignore
+                }
+                // Only dispatch synthetic close if socket is not already closed, and wait briefly
+                // so a normal close event does not trigger a duplicate reconnect storm.
+                setTimeout(() => {
+                    if (!closeReported && derivApiInstance === deriv_api) {
+                        closeReported = true;
+                        deriv_socket.dispatchEvent(new Event('close'));
+                    }
+                }, 500);
             });
 
             // Set up close handler to clear instance
             deriv_socket.addEventListener('close', () => {
+                if (closeReported) return;
+                closeReported = true;
                 console.log('[DerivAPI] WebSocket connection closed');
                 if (derivApiInstance === deriv_api) {
+                    if (stopActiveHeartbeat) {
+                        stopActiveHeartbeat();
+                        stopActiveHeartbeat = null;
+                    }
                     derivApiInstance = null;
                     currentWebSocketURL = null;
                 }

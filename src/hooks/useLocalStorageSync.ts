@@ -40,8 +40,11 @@ export const useLocalStorageSync = () => {
 
     useEffect(() => {
         const handleStorageChange = (event: StorageEvent) => {
-            // Only handle session_token changes
+            // Only handle real session_token changes (ignore identical/empty churn)
             if (event.key !== 'session_token') {
+                return;
+            }
+            if (event.newValue === event.oldValue || (!event.newValue && !event.oldValue)) {
                 return;
             }
 

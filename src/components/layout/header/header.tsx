@@ -12,6 +12,7 @@ import { Localize } from '@deriv-com/translations';
 import { Header, useDevice, Wrapper } from '@deriv-com/ui';
 import { AppLogo } from '../app-logo';
 import AccountSwitcher from './account-switcher';
+import CurrencyConverter from './currency-converter';
 import MenuItems from './menu-items';
 import MobileMenu from './mobile-menu';
 import './header.scss';
@@ -135,20 +136,25 @@ const AppHeader = observer(() => {
             // Show account switcher and logout when user is fully authenticated
             if (activeLoginid && !is_account_regenerating) {
                 if (position === 'left' && !isDesktop) {
-                    // For mobile left section - only account switcher
+                    // For mobile left section - USD/KES converter on top of account switcher
                     return (
                         <div className='auth-actions'>
-                            <div className='account-info'>
+                            <div className='account-info account-info__stack'>
+                                <CurrencyConverter balance={activeAccount?.balance} currency={activeAccount?.currency} />
                                 <AccountSwitcher activeAccount={activeAccount} />
                             </div>
                         </div>
                     );
                 } else if (position === 'right') {
-                    // For right section - transfer button (and account switcher on desktop)
+                    // For right section - transfer button (and USD/KES + account switcher on desktop)
                     return (
                         <div className='auth-actions'>
                             {isDesktop && (
-                                <div className='account-info'>
+                                <div className='account-info account-info__stack'>
+                                    <CurrencyConverter
+                                        balance={activeAccount?.balance}
+                                        currency={activeAccount?.currency}
+                                    />
                                     <AccountSwitcher activeAccount={activeAccount} />
                                 </div>
                             )}

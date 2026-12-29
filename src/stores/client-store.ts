@@ -340,7 +340,10 @@ export default class ClientStore {
             !this.is_regenerating &&
             !!active_login_id &&
             !!this.ws_login_id &&
+            !!this.loginid &&
             active_login_id !== this.ws_login_id &&
+            active_login_id !== this.loginid &&
+            api_base.is_authorized &&
             !api_base.is_running
         );
     }
@@ -410,7 +413,6 @@ export default class ClientStore {
                     await api_base.init(true); // ✅ Await the async call
                 } catch (initError) {
                     ErrorLogger.error('ClientStore', 'WebSocket initialization failed', initError);
-                    this.setIsAccountRegenerating(false);
                     throw initError; // Re-throw to be caught by outer catch if needed
                 }
 
@@ -419,11 +421,11 @@ export default class ClientStore {
             }
         } catch (error) {
             ErrorLogger.error('ClientStore', 'WebSocket regeneration failed', error);
-            this.setIsAccountRegenerating(false);
             // Consider showing user-facing error notification here
             // or dispatching an event that UI components can listen to
         } finally {
             this.is_regenerating = false;
+            this.setIsAccountRegenerating(false);
         }
     }
 

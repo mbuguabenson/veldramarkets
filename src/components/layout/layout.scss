@@ -7,7 +7,9 @@
 
     .deriv-header {
         background: var(--general-main-1);
-        height: 5.6rem;
+        min-height: 5.6rem;
+        height: auto;
+        padding-block: 0.25rem;
     }
 
     &.quick-strategy-active {

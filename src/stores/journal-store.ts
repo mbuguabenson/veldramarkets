@@ -10,6 +10,7 @@ import { LogTypes, MessageTypes } from '@/external/bot-skeleton';
 import { config } from '@/external/bot-skeleton/constants/config';
 import { RESET_STRATEGIES, RESET_STRATEGIES_BLOCK_IDS, STRATEGIES } from '@/pages/bot-builder/quick-strategy/config';
 import { localize } from '@deriv-com/translations';
+import { emitTradeTargetResult } from '@/components/trade-target-modal';
 import { isCustomJournalMessage } from '../utils/journal-notifications';
 import { getStoredItemsByKey, getStoredItemsByUser, setStoredItemsByKey } from '../utils/session-storage';
 import { getSetting, storeSetting } from '../utils/settings';
@@ -243,6 +244,37 @@ export default class JournalStore {
         }
         this.pushMessage(message, message_type || MessageTypes.NOTIFY, className);
         this.playAudio(sound);
+
+        // Detect Take Profit / Stop Loss hit notifications from Bot Builder XML strategies
+        if (typeof message === 'string') {
+            const lower = message.toLowerCase();
+            const isTpMsg =
+                /\b(take\s*profit|target\s*profit|profit\s*target|expected\s*profit|tp)\b.*\b(hit|reached|done|achieved|met|completed)\b|\b(congratulations|congrats)\b.*\b(profit|target|tp)\b/i.test(
+                    lower
+                );
+            const isSlMsg =
+                !isTpMsg &&
+                /\b(stop\s*loss|max(imum)?\s*loss|loss\s*limit|sl)\b.*\b(hit|reached|triggered|exceeded|met)\b/i.test(
+                    lower
+                );
+            if (isTpMsg || isSlMsg) {
+                const stats = this.root_store.transactions?.statistics;
+                const currency = this.core?.client?.currency || 'USD';
+                const profit = Number(stats?.total_profit) || 0;
+                if ((isTpMsg && profit >= 0) || (isSlMsg && profit <= 0)) {
+                    emitTradeTargetResult({
+                        type: isTpMsg ? 'tp' : 'sl',
+                        profit,
+                        currency,
+                        reason: message,
+                        runs: stats?.number_of_runs,
+                        wins: stats?.won_contracts,
+                        losses: stats?.lost_contracts,
+                        onReset: () => this.root_store.run_panel?.clearStat?.(),
+                    });
+                }
+            }
+        }
     }
 
     pushMessage(

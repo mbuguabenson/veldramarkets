@@ -1,6 +1,7 @@
 import {
     buildAuthorizationUrl,
     buildSignUpUrl,
+    clearAuthInfo,
     getAuthInfo,
     parseReferralLink,
     parseLandingParams,
@@ -85,7 +86,12 @@ export const getSocketURL = async (): Promise<string> => {
         // Only a rejected login may fall back to the public server. For network, rate-limit and
         // server errors, throw so the caller retries instead of silently losing the account.
         const status = Number(/: (4\d\d)\b/.exec((error as Error)?.message)?.[1]);
-        if (status && status !== 408 && status !== 429) return getDefaultServerURL();
+        if (status && status !== 408 && status !== 429) {
+            if (status === 401 || status === 403) {
+                clearAuthInfo();
+            }
+            return getDefaultServerURL();
+        }
         throw error;
     }
 };
