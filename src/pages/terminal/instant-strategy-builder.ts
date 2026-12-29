@@ -10,6 +10,16 @@ export type TInstantCondition =
     | 'last_n_lte'
     | 'last_n_eq'
     | 'last_n_neq'
+    | 'bar_most'
+    | 'bar_second'
+    | 'bar_third'
+    | 'bar_second_least'
+    | 'bar_least'
+    | 'pct_even'
+    | 'pct_odd'
+    | 'pct_gt'
+    | 'pct_lt'
+    | 'pct_eq'
     | 'dir_rise'
     | 'dir_fall';
 
@@ -19,6 +29,82 @@ export type TInstantRuleClause = {
     condition: TInstantCondition;
     lookbackCount: number;
     thresholdDigit: number;
+    pctOperator?: 'gte' | 'lte';
+    pctValue?: number;
+};
+
+export const isLiveOnlyClause = (condition: TInstantCondition): boolean =>
+    condition.startsWith('bar_') || condition.startsWith('pct_');
+
+export const evaluateLiveClause = (
+    allDigits: number[],
+    clause: TInstantRuleClause
+): { matched: boolean; digit: number | null; detail: string } => {
+    if (clause.enabled === false) return { matched: true, digit: null, detail: 'disabled' };
+    const n = Math.max(5, Math.min(1000, Math.floor(clause.lookbackCount || 15)));
+    const slice = allDigits.slice(-n);
+    if (slice.length === 0) return { matched: false, digit: null, detail: 'collecting ticks' };
+
+    const total = slice.length;
+    const counts = Array(10).fill(0);
+    slice.forEach(d => {
+        if (d >= 0 && d <= 9) counts[d] += 1;
+    });
+    const pcts = counts.map(c => (c / total) * 100);
+    const lastDigit = slice[slice.length - 1];
+    const op = clause.pctOperator === 'lte' ? 'lte' : 'gte';
+    const targetPct = Number.isFinite(Number(clause.pctValue)) ? Number(clause.pctValue) : 10;
+    const opOk = (v: number) => (op === 'lte' ? v <= targetPct : v >= targetPct);
+    const opSym = op === 'lte' ? '≤' : '≥';
+
+    if (clause.condition.startsWith('bar_')) {
+        const sortedDesc = counts
+            .map((cnt, digit) => ({ digit, cnt }))
+            .sort((a, b) => (b.cnt !== a.cnt ? b.cnt - a.cnt : a.digit - b.digit));
+        const rankIdxMap: Record<string, number> = {
+            bar_most: 0,
+            bar_second: 1,
+            bar_third: 2,
+            bar_second_least: 8,
+            bar_least: 9,
+        };
+        const idx = rankIdxMap[clause.condition] ?? 0;
+        const picked = sortedDesc[idx] || sortedDesc[0];
+        const pickedPct = pcts[picked.digit];
+        const pctPass = clause.pctValue !== undefined && clause.pctValue !== null ? opOk(pickedPct) : true;
+        const matched = lastDigit === picked.digit && pctPass;
+        return {
+            matched,
+            digit: picked.digit,
+            detail: `#${picked.digit} (${pickedPct.toFixed(1)}%${clause.pctValue !== undefined ? ` ${opSym} ${targetPct}%` : ''})`,
+        };
+    }
+
+    if (clause.condition === 'pct_even' || clause.condition === 'pct_odd') {
+        const cnt = slice.filter(d => (clause.condition === 'pct_even' ? d % 2 === 0 : d % 2 !== 0)).length;
+        const p = (cnt / total) * 100;
+        return {
+            matched: opOk(p),
+            digit: null,
+            detail: `${clause.condition === 'pct_even' ? 'EVEN' : 'ODD'} ${p.toFixed(1)}% ${opSym} ${targetPct}%`,
+        };
+    }
+
+    if (clause.condition === 'pct_gt' || clause.condition === 'pct_lt' || clause.condition === 'pct_eq') {
+        const thr = Math.max(0, Math.min(9, Math.floor(clause.thresholdDigit || 0)));
+        const cnt = slice.filter(d =>
+            clause.condition === 'pct_gt' ? d > thr : clause.condition === 'pct_lt' ? d < thr : d === thr
+        ).length;
+        const p = (cnt / total) * 100;
+        const sym = clause.condition === 'pct_gt' ? '>' : clause.condition === 'pct_lt' ? '<' : '=';
+        return {
+            matched: opOk(p),
+            digit: thr,
+            detail: `${sym}${thr} is ${p.toFixed(1)}% ${opSym} ${targetPct}%`,
+        };
+    }
+
+    return { matched: true, digit: null, detail: '' };
 };
 
 export type TInstantStrategyParams = {
@@ -122,7 +208,7 @@ const chainLogic = (conditions: string[], op: 'AND' | 'OR' = 'AND'): string => {
 };
 
 const buildClauseXml = (clause: TInstantRuleClause): string => {
-    if (clause.enabled === false || clause.condition === 'instant') return '';
+    if (clause.enabled === false || clause.condition === 'instant' || isLiveOnlyClause(clause.condition)) return '';
     if (clause.condition === 'dir_rise' || clause.condition === 'dir_fall') {
         const dir = clause.condition === 'dir_rise' ? 'rise' : 'fall';
         return `
@@ -163,6 +249,26 @@ const describeClause = (clause: TInstantRuleClause): string => {
             return 'market is RISING';
         case 'dir_fall':
             return 'market is FALLING';
+        case 'bar_most':
+            return `Most Appearing (Green) bar in last ${n} ticks${clause.pctValue !== undefined ? ` (${clause.pctOperator === 'lte' ? '≤' : '≥'} ${clause.pctValue}%)` : ''}`;
+        case 'bar_second':
+            return `2nd Highest (Blue) bar in last ${n} ticks${clause.pctValue !== undefined ? ` (${clause.pctOperator === 'lte' ? '≤' : '≥'} ${clause.pctValue}%)` : ''}`;
+        case 'bar_third':
+            return `3rd Most (Yellow) bar in last ${n} ticks${clause.pctValue !== undefined ? ` (${clause.pctOperator === 'lte' ? '≤' : '≥'} ${clause.pctValue}%)` : ''}`;
+        case 'bar_second_least':
+            return `2nd Least bar in last ${n} ticks${clause.pctValue !== undefined ? ` (${clause.pctOperator === 'lte' ? '≤' : '≥'} ${clause.pctValue}%)` : ''}`;
+        case 'bar_least':
+            return `Least (Red) bar in last ${n} ticks${clause.pctValue !== undefined ? ` (${clause.pctOperator === 'lte' ? '≤' : '≥'} ${clause.pctValue}%)` : ''}`;
+        case 'pct_even':
+            return `EVEN % in last ${n} ticks ${clause.pctOperator === 'lte' ? '≤' : '≥'} ${clause.pctValue ?? 60}%`;
+        case 'pct_odd':
+            return `ODD % in last ${n} ticks ${clause.pctOperator === 'lte' ? '≤' : '≥'} ${clause.pctValue ?? 60}%`;
+        case 'pct_gt':
+            return `Digits > ${d} in last ${n} ticks ${clause.pctOperator === 'lte' ? '≤' : '≥'} ${clause.pctValue ?? 60}%`;
+        case 'pct_lt':
+            return `Digits < ${d} in last ${n} ticks ${clause.pctOperator === 'lte' ? '≤' : '≥'} ${clause.pctValue ?? 60}%`;
+        case 'pct_eq':
+            return `Digit ${d} % in last ${n} ticks ${clause.pctOperator === 'lte' ? '≤' : '≥'} ${clause.pctValue ?? 10}%`;
         default:
             return 'every tick';
     }

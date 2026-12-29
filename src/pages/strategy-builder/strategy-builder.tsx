@@ -42,7 +42,9 @@ import {
 } from '../terminal/bot-config-xml';
 import {
     describeInstantRule,
+    evaluateLiveClause,
     generateInstantStrategyXml,
+    isLiveOnlyClause,
     TInstantCondition,
     TInstantRuleClause,
 } from '../terminal/instant-strategy-builder';
@@ -522,13 +524,15 @@ const StrategyBuilder = observer(({ handleTabChange }: TStrategyBuilderProps) =>
         run_panel.setActiveTabIndex(run_panel_tabs.TRANSACTIONS);
 
         const first = enabled[0];
-        if (first.smartEntry?.enabled && first.smartEntry.mode !== 'off') {
+        const hasSmart = Boolean(first.smartEntry?.enabled && first.smartEntry.mode !== 'off');
+        const hasLiveClause = (first.conditions || []).some(c => c.enabled !== false && isLiveOnlyClause(c.condition));
+        if (hasSmart || hasLiveClause) {
             setActiveId(first.id);
             active_id_ref.current = first.id;
             setFocusedCardId(first.id);
             setWaitingEntryId(first.id);
             waiting_entry_ref.current = first.id;
-            setStatusNote(`Waiting for smart entry on ${first.name} (${first.symbol})...`);
+            setStatusNote(`Waiting for entry rule on ${first.name} (${first.symbol})...`);
             setRunSyncStatus({ active: true, source: 'strategy_builder', label: `Waiting Entry · ${first.name}` });
             return;
         }
@@ -679,13 +683,17 @@ const StrategyBuilder = observer(({ handleTabChange }: TStrategyBuilderProps) =>
                 if (run_panel.is_running || run_panel.has_open_contract) run_panel.stopBot();
                 setTimeout(() => {
                     if (!user_wants_running_ref.current || switching_ref.current || window_paused_ref.current) return;
-                    if (nextCard.smartEntry?.enabled && nextCard.smartEntry.mode !== 'off') {
+                    const nextHasSmart = Boolean(nextCard.smartEntry?.enabled && nextCard.smartEntry.mode !== 'off');
+                    const nextHasLiveClause = (nextCard.conditions || []).some(
+                        c => c.enabled !== false && isLiveOnlyClause(c.condition)
+                    );
+                    if (nextHasSmart || nextHasLiveClause) {
                         setActiveId(nextCard.id);
                         active_id_ref.current = nextCard.id;
                         setFocusedCardId(nextCard.id);
                         setWaitingEntryId(nextCard.id);
                         waiting_entry_ref.current = nextCard.id;
-                        setStatusNote(`Rotated → waiting smart entry on ${nextCard.name}`);
+                        setStatusNote(`Rotated → waiting entry signal on ${nextCard.name}`);
                         setRunSyncStatus({ active: true, source: 'strategy_builder', label: `Waiting Entry · ${nextCard.name}` });
                     } else {
                         launchCard(nextCard, 'Rotate');
@@ -814,7 +822,13 @@ const StrategyBuilder = observer(({ handleTabChange }: TStrategyBuilderProps) =>
         strategies[0];
     const barsSymbol = barsCard?.symbol || 'R_100';
     const barsBarrier = Number.isFinite(Number(barsCard?.prediction)) ? Number(barsCard?.prediction) : 4;
-    const activeStreamSample = Math.max(100, barsCard?.smartEntry?.sampleWindow || 100);
+    const maxClauseLookback = Math.max(
+        100,
+        ...(barsCard?.conditions || [])
+            .filter(c => c.enabled !== false && isLiveOnlyClause(c.condition))
+            .map(c => c.lookbackCount || 100)
+    );
+    const activeStreamSample = Math.max(maxClauseLookback, barsCard?.smartEntry?.sampleWindow || 100);
     const activeStream = useLiveTickStream(barsSymbol, activeStreamSample);
     active_digits_ref.current = activeStream.digits;
 
@@ -823,30 +837,49 @@ const StrategyBuilder = observer(({ handleTabChange }: TStrategyBuilderProps) =>
         return evaluateSmartEntry(activeStream.digits, barsCard.smartEntry, entry_tracker_ref.current);
     }, [activeStream.digits, activeStream.lastUpdatedAt, barsCard?.smartEntry]);
 
-    // Auto-launch when waiting card's Smart Entry Trigger becomes READY
+    // Auto-launch when waiting card's Smart Entry Trigger OR Entry Logic Bar/% clauses become READY
     React.useEffect(() => {
         if (!waiting_entry_id || !user_wants_running_ref.current || switching_ref.current || window_paused_ref.current) return;
         const targetCard = strategies_ref.current.find(s => s.id === waiting_entry_id);
-        if (!targetCard?.smartEntry?.enabled || targetCard.smartEntry.mode === 'off') {
+        if (!targetCard || barsCard?.id !== targetCard.id) return;
+
+        const hasSmart = Boolean(targetCard.smartEntry?.enabled && targetCard.smartEntry.mode !== 'off');
+        const liveClauses = (targetCard.conditions || []).filter(c => c.enabled !== false && isLiveOnlyClause(c.condition));
+
+        if (!hasSmart && liveClauses.length === 0) {
             setWaitingEntryId(null);
             return;
         }
-        if (activeSmartEval?.ready && barsCard?.id === targetCard.id) {
+
+        let liveOk = true;
+        let liveDigit: number | null = null;
+        let liveReason = '';
+        if (liveClauses.length > 0) {
+            const evals = liveClauses.map(cl => evaluateLiveClause(activeStream.digits, cl));
+            liveOk = targetCard.logicOp === 'OR' ? evals.some(e => e.matched) : evals.every(e => e.matched);
+            liveDigit = evals.find(e => e.matched && e.digit !== null)?.digit ?? null;
+            liveReason = evals.map(e => e.detail).filter(Boolean).join(targetCard.logicOp === 'OR' ? ' OR ' : ' & ');
+        }
+
+        const smartOk = hasSmart ? Boolean(activeSmartEval?.ready) : true;
+        if (liveOk && smartOk) {
             const patchedCard: TInstantStrategyCard = {
                 ...targetCard,
-                contractType: activeSmartEval.contractType || targetCard.contractType,
+                contractType: activeSmartEval?.contractType || targetCard.contractType,
                 prediction:
-                    activeSmartEval.tradePrediction !== null
+                    activeSmartEval?.tradePrediction !== null && activeSmartEval?.tradePrediction !== undefined
                         ? String(activeSmartEval.tradePrediction)
-                        : targetCard.prediction,
-                burstRuns: activeSmartEval.burstLimit || targetCard.burstRuns,
+                        : liveDigit !== null && ['matchesdiffers', 'overunder'].includes(targetCard.tradeType)
+                          ? String(liveDigit)
+                          : targetCard.prediction,
+                burstRuns: activeSmartEval?.burstLimit || targetCard.burstRuns,
             };
-            botNotification(localize('Entry triggered: {{r}}', { r: activeSmartEval.reason }));
+            botNotification(localize('Entry triggered: {{r}}', { r: activeSmartEval?.reason || liveReason || targetCard.name }));
             setWaitingEntryId(null);
             waiting_entry_ref.current = null;
-            launchCard(patchedCard, 'Smart Entry');
+            launchCard(patchedCard, 'Entry Signal');
         }
-    }, [waiting_entry_id, activeSmartEval, barsCard?.id, launchCard]);
+    }, [waiting_entry_id, activeSmartEval, activeStream.digits, activeStream.lastUpdatedAt, barsCard?.id, launchCard]);
 
     return (
         <div
@@ -1230,16 +1263,21 @@ const StrategyBuilder = observer(({ handleTabChange }: TStrategyBuilderProps) =>
                                     </div>
                                 </div>
                                 {card.conditions.map((cl, idx) => {
-                                    const needsCount = [
-                                        'last_n_even',
-                                        'last_n_odd',
-                                        'last_n_gt',
-                                        'last_n_gte',
-                                        'last_n_lt',
-                                        'last_n_lte',
-                                        'last_n_eq',
-                                        'last_n_neq',
-                                    ].includes(cl.condition);
+                                    const isBarClause = cl.condition.startsWith('bar_');
+                                    const isPctClause = cl.condition.startsWith('pct_');
+                                    const needsCount =
+                                        isBarClause ||
+                                        isPctClause ||
+                                        [
+                                            'last_n_even',
+                                            'last_n_odd',
+                                            'last_n_gt',
+                                            'last_n_gte',
+                                            'last_n_lt',
+                                            'last_n_lte',
+                                            'last_n_eq',
+                                            'last_n_neq',
+                                        ].includes(cl.condition);
                                     const needsThreshold = [
                                         'last_n_gt',
                                         'last_n_gte',
@@ -1247,7 +1285,11 @@ const StrategyBuilder = observer(({ handleTabChange }: TStrategyBuilderProps) =>
                                         'last_n_lte',
                                         'last_n_eq',
                                         'last_n_neq',
+                                        'pct_gt',
+                                        'pct_lt',
+                                        'pct_eq',
                                     ].includes(cl.condition);
+                                    const lookbackOptions = isBarClause || isPctClause ? [10, 15, 20, 25, 50, 100, 250, 500] : [1, 2, 3, 4, 5, 6];
                                     const isClauseEnabled = cl.enabled !== false;
                                     const joinerLabel = card.logicOp === 'OR' ? 'OR' : 'AND';
                                     return (
@@ -1271,12 +1313,12 @@ const StrategyBuilder = observer(({ handleTabChange }: TStrategyBuilderProps) =>
                                                 <>
                                                     <span className='sb-word'>last</span>
                                                     <select
-                                                        value={cl.lookbackCount}
+                                                        value={lookbackOptions.includes(cl.lookbackCount) ? cl.lookbackCount : lookbackOptions[0]}
                                                         onChange={e =>
                                                             updateClause(card.id, cl.id, { lookbackCount: Number(e.target.value) })
                                                         }
                                                     >
-                                                        {[1, 2, 3, 4, 5, 6].map(n => (
+                                                        {lookbackOptions.map(n => (
                                                             <option key={n} value={n}>
                                                                 {n} {n === 1 ? 'digit' : 'digits'}
                                                             </option>
@@ -1286,21 +1328,54 @@ const StrategyBuilder = observer(({ handleTabChange }: TStrategyBuilderProps) =>
                                             )}
                                             <select
                                                 value={cl.condition}
-                                                onChange={e =>
-                                                    updateClause(card.id, cl.id, { condition: e.target.value as TInstantCondition })
-                                                }
+                                                onChange={e => {
+                                                    const nextCond = e.target.value as TInstantCondition;
+                                                    const patch: Partial<TInstantRuleClause> = { condition: nextCond };
+                                                    if (nextCond.startsWith('bar_')) {
+                                                        if ((cl.lookbackCount || 0) < 15) patch.lookbackCount = 100;
+                                                        if (cl.pctValue === undefined) {
+                                                            patch.pctOperator = nextCond.includes('least') ? 'lte' : 'gte';
+                                                            patch.pctValue = nextCond.includes('least') ? 10 : 12;
+                                                        }
+                                                    } else if (nextCond.startsWith('pct_')) {
+                                                        if ((cl.lookbackCount || 0) < 10) patch.lookbackCount = 15;
+                                                        if (cl.pctValue === undefined) {
+                                                            patch.pctOperator = 'gte';
+                                                            patch.pctValue = nextCond === 'pct_eq' ? 10 : 60;
+                                                        }
+                                                    }
+                                                    updateClause(card.id, cl.id, patch);
+                                                }}
                                             >
-                                                <option value='last_n_even'>all EVEN</option>
-                                                <option value='last_n_odd'>all ODD</option>
-                                                <option value='last_n_gt'>greater than (&gt;)</option>
-                                                <option value='last_n_gte'>at least (≥)</option>
-                                                <option value='last_n_lt'>less than (&lt;)</option>
-                                                <option value='last_n_lte'>at most (≤)</option>
-                                                <option value='last_n_eq'>equal to (=)</option>
-                                                <option value='last_n_neq'>not equal (≠)</option>
-                                                <option value='dir_rise'>market RISING</option>
-                                                <option value='dir_fall'>market FALLING</option>
-                                                <option value='instant'>every tick</option>
+                                                <optgroup label='Digits'>
+                                                    <option value='last_n_even'>all EVEN</option>
+                                                    <option value='last_n_odd'>all ODD</option>
+                                                    <option value='last_n_gt'>greater than (&gt;)</option>
+                                                    <option value='last_n_gte'>at least (≥)</option>
+                                                    <option value='last_n_lt'>less than (&lt;)</option>
+                                                    <option value='last_n_lte'>at most (≤)</option>
+                                                    <option value='last_n_eq'>equal to (=)</option>
+                                                    <option value='last_n_neq'>not equal (≠)</option>
+                                                </optgroup>
+                                                <optgroup label='Bars (Live Digit Rank)'>
+                                                    <option value='bar_most'>Most Appearing bar (Green)</option>
+                                                    <option value='bar_second'>2nd Highest bar (Blue)</option>
+                                                    <option value='bar_third'>3rd Most Appearing bar (Yellow)</option>
+                                                    <option value='bar_second_least'>2nd Least bar</option>
+                                                    <option value='bar_least'>Least Appearing bar (Red)</option>
+                                                </optgroup>
+                                                <optgroup label='Percentage % (Last N Digits)'>
+                                                    <option value='pct_even'>EVEN %</option>
+                                                    <option value='pct_odd'>ODD %</option>
+                                                    <option value='pct_gt'>Digits &gt; threshold %</option>
+                                                    <option value='pct_lt'>Digits &lt; threshold %</option>
+                                                    <option value='pct_eq'>Exact digit %</option>
+                                                </optgroup>
+                                                <optgroup label='Direction / Instant'>
+                                                    <option value='dir_rise'>market RISING</option>
+                                                    <option value='dir_fall'>market FALLING</option>
+                                                    <option value='instant'>every tick</option>
+                                                </optgroup>
                                             </select>
                                             {needsThreshold && (
                                                 <select
@@ -1315,6 +1390,36 @@ const StrategyBuilder = observer(({ handleTabChange }: TStrategyBuilderProps) =>
                                                         </option>
                                                     ))}
                                                 </select>
+                                            )}
+                                            {(isBarClause || isPctClause) && (
+                                                <>
+                                                    <select
+                                                        value={cl.pctOperator || (isBarClause && cl.condition.includes('least') ? 'lte' : 'gte')}
+                                                        onChange={e =>
+                                                            updateClause(card.id, cl.id, {
+                                                                pctOperator: e.target.value as 'gte' | 'lte',
+                                                            })
+                                                        }
+                                                    >
+                                                        <option value='gte'>≥</option>
+                                                        <option value='lte'>≤</option>
+                                                    </select>
+                                                    <input
+                                                        type='number'
+                                                        min='0'
+                                                        max='100'
+                                                        step='0.5'
+                                                        className='sb-pct-input'
+                                                        value={cl.pctValue ?? (isBarClause && cl.condition.includes('least') ? 10 : isBarClause ? 12 : 60)}
+                                                        onChange={e =>
+                                                            updateClause(card.id, cl.id, {
+                                                                pctValue: Math.max(0, Math.min(100, Number(e.target.value) || 0)),
+                                                            })
+                                                        }
+                                                        aria-label={localize('Percentage')}
+                                                    />
+                                                    <span className='sb-word'>%</span>
+                                                </>
                                             )}
                                             {card.conditions.length > 1 && (
                                                 <button
