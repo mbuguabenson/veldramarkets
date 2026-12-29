@@ -342,6 +342,7 @@ const Terminal = observer(({ handleTabChange }: TTerminalProps) => {
     const window_profit_ref = React.useRef(0);
     const window_resume_at_ref = React.useRef<number | null>(null);
     const processed_ids_ref = React.useRef<Set<string>>(new Set());
+    const run_profit_ref = React.useRef(0);
     const timed_trades_ref = React.useRef<TTimedTrade[]>([]);
     const loss_streak_ref = React.useRef(0);
     const prev_conn_ref = React.useRef(conn_status);
@@ -786,6 +787,7 @@ const Terminal = observer(({ handleTabChange }: TTerminalProps) => {
         setGuardNotice('');
         setElapsedSec(0);
         loss_streak_ref.current = 0;
+        run_profit_ref.current = 0;
         user_wants_running_ref.current = true;
         setIsAutoArmed(true);
         window_paused_ref.current = false;
@@ -964,6 +966,7 @@ const Terminal = observer(({ handleTabChange }: TTerminalProps) => {
             lastWon = won;
             timed_trades_ref.current.push({ ts: now, profit, won });
             window_profit_ref.current += profit;
+            run_profit_ref.current += profit;
             inst_burst_count_ref.current += 1;
             loss_streak_ref.current = won ? 0 : loss_streak_ref.current + 1;
         });
@@ -982,11 +985,13 @@ const Terminal = observer(({ handleTabChange }: TTerminalProps) => {
         const tpm = Number(target_per_min);
         const mls = Number(max_loss_streak);
 
-        if (config.takeProfit !== '' && Number.isFinite(tp) && tp > 0 && total_profit >= tp && !inst_queue_ref.current) {
-            stopSafely(`Take Profit reached (${showMoney(total_profit, currency, true)}).`, true);
+        const currentRunProfit = run_profit_ref.current;
+
+        if (config.takeProfit !== '' && Number.isFinite(tp) && tp > 0 && currentRunProfit >= tp && !inst_queue_ref.current) {
+            stopSafely(`Take Profit reached (${showMoney(currentRunProfit, currency, true)}).`, true);
             emitTradeTargetResult({
                 type: 'tp',
-                profit: total_profit,
+                profit: currentRunProfit,
                 currency,
                 target: tp,
                 reason: `Take Profit target of ${showMoney(tp, currency)} reached!`,
@@ -997,11 +1002,11 @@ const Terminal = observer(({ handleTabChange }: TTerminalProps) => {
             });
             return;
         }
-        if (config.stopLoss !== '' && Number.isFinite(sl) && sl > 0 && total_profit <= -sl && !inst_queue_ref.current) {
-            stopSafely(`Stop Loss reached (${showMoney(total_profit, currency, true)}).`, true);
+        if (config.stopLoss !== '' && Number.isFinite(sl) && sl > 0 && currentRunProfit <= -sl && !inst_queue_ref.current) {
+            stopSafely(`Stop Loss reached (${showMoney(currentRunProfit, currency, true)}).`, true);
             emitTradeTargetResult({
                 type: 'sl',
-                profit: total_profit,
+                profit: currentRunProfit,
                 currency,
                 target: sl,
                 reason: `Stop Loss limit of ${showMoney(sl, currency)} reached.`,

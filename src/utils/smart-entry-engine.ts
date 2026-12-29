@@ -53,7 +53,7 @@ export const DEFAULT_SMART_ENTRY: TSmartEntryConfig = {
     eoOppConsecutive: 2,
     eoAllowAlternating: true,
     eoMaxBurstRuns: 5,
-    eoPauseOnOppAppear: true,
+    eoPauseOnOppAppear: false,
 };
 
 export type TSmartEntryTracker = {
@@ -347,10 +347,9 @@ export const evaluateSmartEntry = (
 export const shouldPauseEvenOddBurst = (digits: number[], eoTarget: 'EVEN' | 'ODD'): boolean => {
     if (digits.length < 5) return false;
     const isOpp = (d: number) => (eoTarget === 'EVEN' ? d % 2 !== 0 : d % 2 === 0);
-    const last2 = digits.slice(-2);
-    if (last2.length === 2 && isOpp(last2[0]) && isOpp(last2[1])) return true;
+    // Require clear regime flip (4+ of last 5 opposite) instead of pausing on 2 normal martingale losses
     const last5Opp = digits.slice(-5).filter(isOpp).length;
-    return last5Opp >= 3;
+    return last5Opp >= 4;
 };
 
 export const SMART_ENTRY_STORAGE_KEYS = {

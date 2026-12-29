@@ -202,6 +202,7 @@ const StrategyBuilder = observer(({ handleTabChange }: TStrategyBuilderProps) =>
     const window_profit_ref = React.useRef(0);
     const last_window_key_ref = React.useRef(clockWin.windowKey);
     const processed_ids_ref = React.useRef<Set<string>>(new Set());
+    const run_profit_ref = React.useRef(0);
     const strategies_ref = React.useRef(strategies);
     const active_id_ref = React.useRef(active_id);
     const queue_mode_ref = React.useRef(queue_mode);
@@ -510,6 +511,7 @@ const StrategyBuilder = observer(({ handleTabChange }: TStrategyBuilderProps) =>
             return;
         }
         user_wants_running_ref.current = true;
+        run_profit_ref.current = 0;
         setIsAutoArmed(true);
         setQueueMode(!singleCard && enabled.length > 1);
         queue_mode_ref.current = !singleCard && enabled.length > 1;
@@ -563,7 +565,9 @@ const StrategyBuilder = observer(({ handleTabChange }: TStrategyBuilderProps) =>
         if (newlySettled.length === 0) return;
 
         newlySettled.reverse().forEach(c => {
-            window_profit_ref.current += Number(c.profit) || 0;
+            const p = Number(c.profit) || 0;
+            window_profit_ref.current += p;
+            run_profit_ref.current += p;
             burst_count_ref.current += 1;
         });
         setWindowProfit(window_profit_ref.current);
@@ -606,16 +610,17 @@ const StrategyBuilder = observer(({ handleTabChange }: TStrategyBuilderProps) =>
             return;
         }
 
-        // Enforce active card TP / SL and display celebration/loss modal
+        // Enforce active card TP / SL against THIS run's profit (not stale prior-run history)
         const activeCardObj = strategies_ref.current.find(s => s.id === active_id_ref.current);
+        const sessionPnl = run_profit_ref.current;
         if (activeCardObj && !queue_mode_ref.current) {
             const cTp = Number(activeCardObj.takeProfit);
             const cSl = Number(activeCardObj.stopLoss);
-            if (activeCardObj.takeProfit !== '' && Number.isFinite(cTp) && cTp > 0 && total_profit >= cTp) {
-                stopAll(`Take Profit reached on ${activeCardObj.name} (${showMoney(total_profit, currency, true)}).`);
+            if (activeCardObj.takeProfit !== '' && Number.isFinite(cTp) && cTp > 0 && sessionPnl >= cTp) {
+                stopAll(`Take Profit reached on ${activeCardObj.name} (${showMoney(sessionPnl, currency, true)}).`);
                 emitTradeTargetResult({
                     type: 'tp',
-                    profit: total_profit,
+                    profit: sessionPnl,
                     currency,
                     target: cTp,
                     reason: `${activeCardObj.name} hit Take Profit (${showMoney(cTp, currency)})!`,
@@ -626,11 +631,11 @@ const StrategyBuilder = observer(({ handleTabChange }: TStrategyBuilderProps) =>
                 });
                 return;
             }
-            if (activeCardObj.stopLoss !== '' && Number.isFinite(cSl) && cSl > 0 && total_profit <= -cSl) {
-                stopAll(`Stop Loss reached on ${activeCardObj.name} (${showMoney(total_profit, currency, true)}).`);
+            if (activeCardObj.stopLoss !== '' && Number.isFinite(cSl) && cSl > 0 && sessionPnl <= -cSl) {
+                stopAll(`Stop Loss reached on ${activeCardObj.name} (${showMoney(sessionPnl, currency, true)}).`);
                 emitTradeTargetResult({
                     type: 'sl',
-                    profit: total_profit,
+                    profit: sessionPnl,
                     currency,
                     target: cSl,
                     reason: `${activeCardObj.name} hit Stop Loss (${showMoney(cSl, currency)}).`,
