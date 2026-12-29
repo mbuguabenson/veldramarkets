@@ -18,6 +18,7 @@ import {
     saveSmartEntryConfig,
     shouldPauseEvenOddBurst,
     SMART_ENTRY_STORAGE_KEYS,
+    syncSmartEntryWithTrade,
     TSmartEntryConfig,
 } from '@/utils/smart-entry-engine';
 import { formatDisplayMoney, useDisplayCurrency } from '@/utils/usd-kes-rate';
@@ -361,14 +362,31 @@ const Terminal = observer(({ handleTabChange }: TTerminalProps) => {
         saveSmartEntryConfig(SMART_ENTRY_STORAGE_KEYS.TERMINAL, smart_entry);
     }, [smart_entry]);
 
+    // Auto-sync Smart Entry Trigger whenever user edits Terminal market / trade type / contract / prediction
+    React.useEffect(() => {
+        setSmartEntry(prev =>
+            syncSmartEntryWithTrade(prev, {
+                symbol: config.symbol,
+                tradeType: config.tradeType,
+                contractType: config.contractType,
+                prediction: config.prediction,
+            })
+        );
+    }, [config.symbol, config.tradeType, config.contractType, config.prediction]);
+
     const live_entry_stream = useLiveTickStream(
         smart_entry.enabled && smart_entry.mode !== 'off' ? config.symbol : '',
         Math.max(100, smart_entry.sampleWindow || 100)
     );
     const smart_entry_eval = React.useMemo(() => {
         if (!smart_entry.enabled || smart_entry.mode === 'off') return null;
-        return evaluateSmartEntry(live_entry_stream.digits, smart_entry, entry_tracker_ref.current);
-    }, [live_entry_stream.digits, live_entry_stream.lastUpdatedAt, smart_entry]);
+        return evaluateSmartEntry(live_entry_stream.digits, smart_entry, entry_tracker_ref.current, {
+            symbol: config.symbol,
+            tradeType: config.tradeType,
+            contractType: config.contractType,
+            prediction: config.prediction,
+        });
+    }, [live_entry_stream.digits, live_entry_stream.lastUpdatedAt, smart_entry, config.symbol, config.tradeType, config.contractType, config.prediction]);
 
     // Persist instant strategies automatically
     React.useEffect(() => {
@@ -850,7 +868,9 @@ const Terminal = observer(({ handleTabChange }: TTerminalProps) => {
             return;
         }
         if (smart_entry_eval?.ready) {
-            if (smart_entry_eval.contractType || smart_entry_eval.tradePrediction !== null) {
+            // Only overwrite config when an Auto-Differ mode dynamically picks a digit; never reset user's chosen parameters!
+            const isDynamicDiffer = ['differ_auto', 'differ_wait_rank'].includes(smart_entry.mode);
+            if (isDynamicDiffer && (smart_entry_eval.contractType || smart_entry_eval.tradePrediction !== null)) {
                 setConfig(prev => ({
                     ...prev,
                     contractType: smart_entry_eval.contractType || prev.contractType,
@@ -2159,11 +2179,24 @@ const Terminal = observer(({ handleTabChange }: TTerminalProps) => {
                                 </div>
                             )}
 
-                            {/* Optional Smart Entry Trigger Engine */}
+                            {/* Optional Smart Entry Trigger Engine (synced two-way with Terminal config) */}
                             <SmartEntryPanel
                                 value={smart_entry}
                                 onChange={setSmartEntry}
                                 evaluation={smart_entry_eval}
+                                syncedTrade={{
+                                    symbol: config.symbol,
+                                    tradeType: config.tradeType,
+                                    contractType: config.contractType,
+                                    prediction: config.prediction,
+                                }}
+                                onSyncTradePatch={p => {
+                                    setConfig(prev => ({
+                                        ...prev,
+                                        ...(p.contractType ? { contractType: p.contractType } : {}),
+                                        ...(p.prediction !== undefined ? { prediction: p.prediction } : {}),
+                                    }));
+                                }}
                                 title={localize('Smart Entry Trigger (Optional)')}
                                 compact
                             />

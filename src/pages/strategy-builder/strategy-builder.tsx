@@ -26,6 +26,7 @@ import {
     DEFAULT_SMART_ENTRY,
     evaluateSmartEntry,
     shouldPauseEvenOddBurst,
+    syncSmartEntryWithTrade,
     TSmartEntryConfig,
 } from '@/utils/smart-entry-engine';
 import { sendBotToTerminal } from '@/utils/terminal-bridge';
@@ -744,7 +745,22 @@ const StrategyBuilder = observer(({ handleTabChange }: TStrategyBuilderProps) =>
     };
 
     const updateCard = (id: string, patch: Partial<TInstantStrategyCard>) => {
-        setStrategies(prev => prev.map(s => (s.id === id ? { ...s, ...patch } : s)));
+        setStrategies(prev =>
+            prev.map(s => {
+                if (s.id !== id) return s;
+                const merged = { ...s, ...patch };
+                // Keep card's Smart Entry Trigger synced whenever user updates trade params
+                if (merged.smartEntry && ('symbol' in patch || 'tradeType' in patch || 'contractType' in patch || 'prediction' in patch)) {
+                    merged.smartEntry = syncSmartEntryWithTrade(merged.smartEntry, {
+                        symbol: merged.symbol,
+                        tradeType: merged.tradeType,
+                        contractType: merged.contractType,
+                        prediction: merged.prediction,
+                    });
+                }
+                return merged;
+            })
+        );
     };
 
     const removeCard = (id: string) => {
@@ -834,8 +850,13 @@ const StrategyBuilder = observer(({ handleTabChange }: TStrategyBuilderProps) =>
 
     const activeSmartEval = React.useMemo(() => {
         if (!barsCard?.smartEntry?.enabled || barsCard.smartEntry.mode === 'off') return null;
-        return evaluateSmartEntry(activeStream.digits, barsCard.smartEntry, entry_tracker_ref.current);
-    }, [activeStream.digits, activeStream.lastUpdatedAt, barsCard?.smartEntry]);
+        return evaluateSmartEntry(activeStream.digits, barsCard.smartEntry, entry_tracker_ref.current, {
+            symbol: barsCard.symbol,
+            tradeType: barsCard.tradeType,
+            contractType: barsCard.contractType,
+            prediction: barsCard.prediction,
+        });
+    }, [activeStream.digits, activeStream.lastUpdatedAt, barsCard?.smartEntry, barsCard?.symbol, barsCard?.tradeType, barsCard?.contractType, barsCard?.prediction]);
 
     // Auto-launch when waiting card's Smart Entry Trigger OR Entry Logic Bar/% clauses become READY
     React.useEffect(() => {
@@ -863,16 +884,24 @@ const StrategyBuilder = observer(({ handleTabChange }: TStrategyBuilderProps) =>
 
         const smartOk = hasSmart ? Boolean(activeSmartEval?.ready) : true;
         if (liveOk && smartOk) {
+            // Only overwrite card's contract/prediction when an Auto-Differ mode dynamically picks a digit;
+            // keep user's exact Over/Under, Even/Odd, stake, TP, SL, and burst settings untouched!
+            const isDynamicDiffer =
+                hasSmart && ['differ_auto', 'differ_wait_rank'].includes(targetCard.smartEntry!.mode);
             const patchedCard: TInstantStrategyCard = {
                 ...targetCard,
-                contractType: activeSmartEval?.contractType || targetCard.contractType,
-                prediction:
-                    activeSmartEval?.tradePrediction !== null && activeSmartEval?.tradePrediction !== undefined
+                contractType: isDynamicDiffer
+                    ? activeSmartEval?.contractType || targetCard.contractType
+                    : targetCard.contractType,
+                prediction: isDynamicDiffer
+                    ? activeSmartEval?.tradePrediction !== null && activeSmartEval?.tradePrediction !== undefined
                         ? String(activeSmartEval.tradePrediction)
-                        : liveDigit !== null && ['matchesdiffers', 'overunder'].includes(targetCard.tradeType)
-                          ? String(liveDigit)
-                          : targetCard.prediction,
-                burstRuns: activeSmartEval?.burstLimit || targetCard.burstRuns,
+                        : targetCard.prediction
+                    : targetCard.prediction,
+                burstRuns:
+                    hasSmart && targetCard.smartEntry?.mode === 'even_odd_smart'
+                        ? activeSmartEval?.burstLimit || targetCard.burstRuns
+                        : targetCard.burstRuns,
             };
             botNotification(localize('Entry triggered: {{r}}', { r: activeSmartEval?.reason || liveReason || targetCard.name }));
             setWaitingEntryId(null);
@@ -1518,12 +1547,29 @@ const StrategyBuilder = observer(({ handleTabChange }: TStrategyBuilderProps) =>
                                 </label>
                             </div>
 
-                            {/* Smart Entry Trigger (Optional per strategy card) */}
+                            {/* Smart Entry Trigger (Synced two-way with strategy card parameters) */}
                             <SmartEntryPanel
-                                value={card.smartEntry || { ...DEFAULT_SMART_ENTRY }}
+                                value={syncSmartEntryWithTrade(card.smartEntry || { ...DEFAULT_SMART_ENTRY }, {
+                                    symbol: card.symbol,
+                                    tradeType: card.tradeType,
+                                    contractType: card.contractType,
+                                    prediction: card.prediction,
+                                })}
                                 onChange={nextCfg => {
                                     setFocusedCardId(card.id);
                                     updateCard(card.id, { smartEntry: nextCfg });
+                                }}
+                                syncedTrade={{
+                                    symbol: card.symbol,
+                                    tradeType: card.tradeType,
+                                    contractType: card.contractType,
+                                    prediction: card.prediction,
+                                }}
+                                onSyncTradePatch={p => {
+                                    const tradePatch: Partial<TInstantStrategyCard> = {};
+                                    if (p.contractType) tradePatch.contractType = p.contractType;
+                                    if (p.prediction !== undefined) tradePatch.prediction = p.prediction;
+                                    updateCard(card.id, tradePatch);
                                 }}
                                 evaluation={barsCard?.id === card.id ? activeSmartEval : null}
                                 title={localize('Smart Entry Trigger (Optional)')}

@@ -110,12 +110,55 @@ export const RANK_LABELS: Record<TDigitRank, string> = {
     least: 'Least Appearing (Red)',
 };
 
+export type TTradeContext = {
+    symbol?: string;
+    tradeType?: string;
+    contractType?: string;
+    prediction?: string | number;
+    burstRuns?: number;
+};
+
+export const syncSmartEntryWithTrade = (
+    entry: TSmartEntryConfig,
+    ctx: TTradeContext
+): TSmartEntryConfig => {
+    const ct = (ctx.contractType || '').toUpperCase();
+    const next: TSmartEntryConfig = { ...entry };
+    let changed = false;
+
+    if (ct === 'DIGITOVER' && next.ouDirection !== 'OVER') {
+        next.ouDirection = 'OVER';
+        changed = true;
+    } else if (ct === 'DIGITUNDER' && next.ouDirection !== 'UNDER') {
+        next.ouDirection = 'UNDER';
+        changed = true;
+    } else if (ct === 'DIGITEVEN' && next.eoTarget !== 'EVEN') {
+        next.eoTarget = 'EVEN';
+        changed = true;
+    } else if (ct === 'DIGITODD' && next.eoTarget !== 'ODD') {
+        next.eoTarget = 'ODD';
+        changed = true;
+    }
+
+    if (ctx.prediction !== undefined && ctx.prediction !== '') {
+        const p = Math.max(0, Math.min(9, Math.floor(Number(ctx.prediction))));
+        if (Number.isFinite(p) && next.ouPrediction !== p) {
+            next.ouPrediction = p;
+            changed = true;
+        }
+    }
+
+    return changed ? next : entry;
+};
+
 export const evaluateSmartEntry = (
     allDigits: number[],
     config: TSmartEntryConfig,
-    tracker?: TSmartEntryTracker
+    tracker?: TSmartEntryTracker,
+    tradeContext?: TTradeContext
 ): TSmartEntryEvaluation => {
-    const sampleSize = Math.max(15, Math.min(1000, Math.floor(config.sampleWindow || 100)));
+    const effectiveConfig = tradeContext ? syncSmartEntryWithTrade(config, tradeContext) : config;
+    const sampleSize = Math.max(15, Math.min(1000, Math.floor(effectiveConfig.sampleWindow || 100)));
     const digits = allDigits.slice(-sampleSize);
     const { counts, pcts, rankDigitMap } = rankDigits(digits);
     const lastDigit = digits.length > 0 ? digits[digits.length - 1] : null;
@@ -135,7 +178,7 @@ export const evaluateSmartEntry = (
         digitPcts: pcts,
     };
 
-    if (!config.enabled || config.mode === 'off') {
+    if (!effectiveConfig.enabled || effectiveConfig.mode === 'off') {
         return { ...baseResult, ready: true, reason: 'No filter — immediate entry' };
     }
 
@@ -145,6 +188,9 @@ export const evaluateSmartEntry = (
             reason: `Collecting ticks (${digits.length}/15)...`,
         };
     }
+
+    // Use effectiveConfig (synced from user's active Bot Builder / Terminal / Strategy Builder parameters)
+    config = effectiveConfig;
 
     // 1. BAR RANK + PERCENTAGE OVER LAST N DIGITS
     if (config.mode === 'bar_rank') {
@@ -157,11 +203,12 @@ export const evaluateSmartEntry = (
         const opSym = config.pctOperator === 'lte' ? '≤' : '≥';
         const appeared = lastDigit === targetDigit;
         const ready = opOk && appeared;
+        // For bar_rank, do NOT overwrite user's chosen trade prediction — only expose ranked digit info
         return {
             ...baseResult,
             ready,
             entryDigit: targetDigit,
-            tradePrediction: targetDigit,
+            tradePrediction: null,
             statsLabel: `#${targetDigit} = ${targetPct.toFixed(1)}% (${counts[targetDigit]}x)`,
             reason: ready
                 ? `Signal! #${targetDigit} (${RANK_LABELS[config.targetRank]}) ${targetPct.toFixed(1)}% ${opSym} ${config.pctThreshold}% appeared`

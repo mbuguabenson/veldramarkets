@@ -16,7 +16,9 @@ import {
     saveSmartEntryConfig,
     shouldPauseEvenOddBurst,
     SMART_ENTRY_STORAGE_KEYS,
+    syncSmartEntryWithTrade,
     TSmartEntryConfig,
+    TTradeContext,
 } from '@/utils/smart-entry-engine';
 import { localize } from '@deriv-com/translations';
 import './bot-builder-entry-trigger.scss';
@@ -30,6 +32,7 @@ const BotBuilderEntryTrigger = observer(() => {
         loadSmartEntryConfig(SMART_ENTRY_STORAGE_KEYS.BOT_BUILDER)
     );
     const [symbol, setSymbol] = React.useState('R_100');
+    const [wsTrade, setWsTrade] = React.useState<TTradeContext>({ symbol: 'R_100' });
     const [isArmed, setIsArmed] = React.useState(false);
     const [burstDone, setBurstDone] = React.useState(0);
 
@@ -53,24 +56,61 @@ const BotBuilderEntryTrigger = observer(() => {
         return () => globalObserver.unregister(BOT_BUILDER_ENTRY_TOGGLE_EVENT, onToggle);
     }, []);
 
-    // Track active workspace symbol dynamically
+    // Continuously sync ALL trade parameters (market, tradeType, contractType, prediction) from Bot Builder workspace
     React.useEffect(() => {
-        const syncSymbol = () => {
+        const syncFromWorkspace = () => {
             try {
                 const ws = window.Blockly?.derivWorkspace;
                 if (!ws) return;
                 const blocks = ws.getAllBlocks?.(false) || [];
                 const mktBlock = blocks.find(b => b.type === 'trade_definition_market');
-                const sym = mktBlock?.getFieldValue?.('SYMBOL_LIST');
-                if (sym) setSymbol(sym);
+                const ttBlock = blocks.find(b => b.type === 'trade_definition_tradetype');
+                const ctBlock = blocks.find(b => b.type === 'trade_definition_contracttype');
+                const optBlock = blocks.find(b => b.type === 'trade_definition_tradeoptions');
+
+                const sym = mktBlock?.getFieldValue?.('SYMBOL_LIST') || symbol;
+                const tradeType = ttBlock?.getFieldValue?.('TRADETYPE_LIST') || '';
+                const contractType = ctBlock?.getFieldValue?.('TYPE_LIST') || '';
+
+                let prediction: string | undefined;
+                const predInput = optBlock?.getInput?.('PREDICTION');
+                const predTarget = predInput?.connection?.targetBlock?.();
+                if (predTarget && ['math_number', 'math_number_positive'].includes(predTarget.type)) {
+                    prediction = String(predTarget.getFieldValue?.('NUM') ?? '');
+                }
+
+                // Fallback to first purchase block contract if TYPE_LIST is 'both'
+                let resolvedContract = contractType;
+                if (!resolvedContract || resolvedContract.toLowerCase() === 'both') {
+                    const purBlock = blocks.find(b => b.type === 'purchase');
+                    const purType = purBlock?.getFieldValue?.('PURCHASE_LIST');
+                    if (purType) resolvedContract = purType;
+                }
+
+                const ctx: TTradeContext = {
+                    symbol: sym,
+                    tradeType,
+                    contractType: resolvedContract,
+                    prediction,
+                };
+                setSymbol(sym);
+                setWsTrade(prev =>
+                    prev.symbol === ctx.symbol &&
+                    prev.tradeType === ctx.tradeType &&
+                    prev.contractType === ctx.contractType &&
+                    prev.prediction === ctx.prediction
+                        ? prev
+                        : ctx
+                );
+                setEntryCfg(prev => syncSmartEntryWithTrade(prev, ctx));
             } catch {
                 // ignore
             }
         };
-        syncSymbol();
-        const id = setInterval(syncSymbol, 2500);
+        syncFromWorkspace();
+        const id = setInterval(syncFromWorkspace, 1500);
         return () => clearInterval(id);
-    }, [dashboard.active_tab]);
+    }, [dashboard.active_tab, symbol]);
 
     // Subscribe to shared live tick stream only when panel is open OR armed
     const shouldStream = (isOpen || isArmed) && dashboard.active_tab === DBOT_TABS.BOT_BUILDER;
@@ -78,8 +118,8 @@ const BotBuilderEntryTrigger = observer(() => {
 
     const evaluation = React.useMemo(() => {
         if (!entryCfg.enabled || entryCfg.mode === 'off') return null;
-        return evaluateSmartEntry(stream.digits, entryCfg, trackerRef.current);
-    }, [stream.digits, stream.lastUpdatedAt, entryCfg]);
+        return evaluateSmartEntry(stream.digits, entryCfg, trackerRef.current, wsTrade);
+    }, [stream.digits, stream.lastUpdatedAt, entryCfg, wsTrade]);
 
     const disarm = React.useCallback((reason?: string) => {
         armedRef.current = false;
@@ -156,7 +196,11 @@ const BotBuilderEntryTrigger = observer(() => {
             }
             firingRef.current = true;
             try {
-                patchWorkspacePredictionAndContract(contractType, prediction);
+                // Only patch workspace if the trigger dynamically chose a differ digit; never reset user's parameters!
+                const isDynamicDiffer = ['differ_auto', 'differ_wait_rank'].includes(entryCfg.mode);
+                if (isDynamicDiffer && (contractType || prediction !== null)) {
+                    patchWorkspacePredictionAndContract(contractType, prediction);
+                }
                 burstRef.current = 0;
                 setBurstDone(0);
                 setRunSyncStatus({ active: true, source: 'bot_builder', label: localize('Running (Entry Trigger)') });
@@ -167,7 +211,7 @@ const BotBuilderEntryTrigger = observer(() => {
                 }, 800);
             }
         },
-        [client.is_logged_in, disarm, patchWorkspacePredictionAndContract, run_panel]
+        [client.is_logged_in, disarm, entryCfg.mode, patchWorkspacePredictionAndContract, run_panel]
     );
 
     // Watch entry condition when armed in Bot Builder
@@ -257,6 +301,13 @@ const BotBuilderEntryTrigger = observer(() => {
                 value={entryCfg}
                 onChange={setEntryCfg}
                 evaluation={evaluation}
+                syncedTrade={wsTrade}
+                onSyncTradePatch={p => {
+                    patchWorkspacePredictionAndContract(
+                        p.contractType || null,
+                        p.prediction !== undefined ? Number(p.prediction) : null
+                    );
+                }}
                 title={localize('Enable Smart Entry Trigger')}
                 compact
             />

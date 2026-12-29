@@ -27,6 +27,24 @@
         gap: 0.7rem;
     }
 
+    &__head-right {
+        display: inline-flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 0.45rem;
+    }
+
+    &__sync-chip {
+        padding: 0.22rem 0.65rem;
+        border-radius: 999px;
+        font-size: 0.94rem;
+        font-weight: 700;
+        color: #38bdf8;
+        background: rgba(14, 165, 233, 0.14);
+        border: 1px solid rgba(14, 165, 233, 0.34);
+        font-variant-numeric: tabular-nums;
+    }
+
     &__toggle {
         display: inline-flex;
         align-items: center;

@@ -6,6 +6,7 @@ import {
     TSmartEntryConfig,
     TSmartEntryEvaluation,
     TSmartEntryMode,
+    TTradeContext,
 } from '@/utils/smart-entry-engine';
 import { localize } from '@deriv-com/translations';
 import './smart-entry-panel.scss';
@@ -14,6 +15,8 @@ type TSmartEntryPanelProps = {
     value: TSmartEntryConfig;
     onChange: (next: TSmartEntryConfig) => void;
     evaluation?: TSmartEntryEvaluation | null;
+    syncedTrade?: TTradeContext;
+    onSyncTradePatch?: (patch: { contractType?: string; prediction?: string }) => void;
     title?: string;
     compact?: boolean;
 };
@@ -29,10 +32,44 @@ const MODE_OPTIONS: { value: TSmartEntryMode; label: string }[] = [
 
 const RANK_KEYS: TDigitRank[] = ['most', 'second', 'third', 'second_least', 'least'];
 
-const SmartEntryPanel = ({ value, onChange, evaluation, title, compact }: TSmartEntryPanelProps) => {
+const SmartEntryPanel = ({
+    value,
+    onChange,
+    evaluation,
+    syncedTrade,
+    onSyncTradePatch,
+    title,
+    compact,
+}: TSmartEntryPanelProps) => {
     const patch = (partial: Partial<TSmartEntryConfig>) => {
         onChange({ ...value, ...partial });
+        if (onSyncTradePatch) {
+            const tradePatch: { contractType?: string; prediction?: string } = {};
+            if (partial.ouDirection === 'OVER') tradePatch.contractType = 'DIGITOVER';
+            if (partial.ouDirection === 'UNDER') tradePatch.contractType = 'DIGITUNDER';
+            if (partial.eoTarget === 'EVEN') tradePatch.contractType = 'DIGITEVEN';
+            if (partial.eoTarget === 'ODD') tradePatch.contractType = 'DIGITODD';
+            if (typeof partial.ouPrediction === 'number') tradePatch.prediction = String(partial.ouPrediction);
+            if (tradePatch.contractType || tradePatch.prediction !== undefined) {
+                onSyncTradePatch(tradePatch);
+            }
+        }
     };
+
+    const syncedLabel = React.useMemo(() => {
+        if (!syncedTrade) return '';
+        const ct = (syncedTrade.contractType || '').toUpperCase();
+        const needsPred = ['overunder', 'matchesdiffers'].includes((syncedTrade.tradeType || '').toLowerCase()) ||
+            ['DIGITOVER', 'DIGITUNDER', 'DIGITMATCH', 'DIGITDIFF'].includes(ct);
+        const parts: string[] = [];
+        if (syncedTrade.symbol) parts.push(syncedTrade.symbol);
+        if (ct && ct !== 'BOTH') parts.push(ct);
+        else if (syncedTrade.tradeType) parts.push(syncedTrade.tradeType.toUpperCase());
+        if (needsPred && syncedTrade.prediction !== undefined && syncedTrade.prediction !== '') {
+            parts.push(`#${syncedTrade.prediction}`);
+        }
+        return parts.join(' · ');
+    }, [syncedTrade]);
 
     return (
         <div className={classNames('se-panel', { 'se-panel--compact': compact, 'se-panel--on': value.enabled && value.mode !== 'off' })}>
@@ -52,12 +89,19 @@ const SmartEntryPanel = ({ value, onChange, evaluation, title, compact }: TSmart
                     <strong>{title || localize('Smart Entry Trigger (Optional)')}</strong>
                 </label>
 
-                {value.enabled && value.mode !== 'off' && evaluation && (
-                    <span className={classNames('se-panel__badge', evaluation.ready ? 'is-ready' : 'is-wait')}>
-                        <i />
-                        {evaluation.ready ? localize('ENTRY READY') : localize('WATCHING')}
-                    </span>
-                )}
+                <div className='se-panel__head-right'>
+                    {syncedLabel && (
+                        <span className='se-panel__sync-chip' title={localize('Synced with active trade parameters')}>
+                            {localize('Synced')}: {syncedLabel}
+                        </span>
+                    )}
+                    {value.enabled && value.mode !== 'off' && evaluation && (
+                        <span className={classNames('se-panel__badge', evaluation.ready ? 'is-ready' : 'is-wait')}>
+                            <i />
+                            {evaluation.ready ? localize('ENTRY READY') : localize('WATCHING')}
+                        </span>
+                    )}
+                </div>
             </div>
 
             {value.enabled && (
