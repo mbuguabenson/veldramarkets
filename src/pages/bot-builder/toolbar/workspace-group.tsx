@@ -1,6 +1,7 @@
 import classNames from 'classnames';
 import { observer } from 'mobx-react-lite';
 import { botNotification } from '@/components/bot-notification/bot-notification';
+import { BOT_BUILDER_DIGITS_TOGGLE_EVENT } from '@/components/bot-builder-digits-panel';
 import { BOT_BUILDER_ENTRY_TOGGLE_EVENT } from '@/components/bot-builder-entry-trigger/bot-builder-entry-trigger';
 import { DBOT_TABS } from '@/constants/bot-contents';
 import { observer as globalObserver } from '@/external/bot-skeleton';
@@ -199,6 +200,33 @@ const WorkspaceGroup = observer(() => {
                     }
                 />
                 <div className='vertical-divider' />
+                <ToolbarIcon
+                    popover_message={localize('Digits Distribution (%)')}
+                    icon={
+                        <span
+                            id='db-toolbar__digits-dist-button'
+                            className='toolbar__icon'
+                            onClick={() => globalObserver.emit(BOT_BUILDER_DIGITS_TOGGLE_EVENT)}
+                            data-testid='dt_toolbar_digits_dist_button'
+                        >
+                            <svg
+                                viewBox='0 0 24 24'
+                                width='18'
+                                height='18'
+                                fill='none'
+                                stroke='currentColor'
+                                strokeWidth='2.1'
+                                strokeLinecap='round'
+                                strokeLinejoin='round'
+                                aria-hidden='true'
+                            >
+                                <rect x='3' y='12' width='4' height='8' rx='1' />
+                                <rect x='10' y='6' width='4' height='14' rx='1' />
+                                <rect x='17' y='9' width='4' height='11' rx='1' />
+                            </svg>
+                        </span>
+                    }
+                />
                 <ToolbarIcon
                     popover_message={localize('Smart Entry Trigger (Optional)')}
                     icon={

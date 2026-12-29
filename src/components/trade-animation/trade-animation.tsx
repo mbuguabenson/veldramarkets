@@ -7,6 +7,8 @@ import { contract_stages } from '@/constants/contract-stage';
 import { observer as globalObserver } from '@/external/bot-skeleton';
 import { useStore } from '@/hooks/useStore';
 import {
+    broadcastPauseAll,
+    broadcastResumeAll,
     broadcastStopAll,
     getRunSyncStatus,
     getTabRunner,
@@ -36,8 +38,16 @@ const TradeAnimation = observer(({ className, should_show_overlay }: TTradeAnima
     const { isMobile } = useDevice();
 
     const { is_contract_completed, profit } = summary_card;
-    const { contract_stage, is_stop_button_visible, is_stop_button_disabled, onRunButtonClick, onStopBotClick } =
-        run_panel;
+    const {
+        contract_stage,
+        is_paused,
+        is_stop_button_visible,
+        is_stop_button_disabled,
+        onPauseButtonClick,
+        onResumeButtonClick,
+        onRunButtonClick,
+        onStopBotClick,
+    } = run_panel;
     const [shouldDisable, setShouldDisable] = React.useState(false);
     const [syncStatus, setSyncStatus] = React.useState<TRunSyncStatus>(() => getRunSyncStatus());
     const is_unavailable_for_payment_agent = false;
@@ -116,6 +126,7 @@ const TradeAnimation = observer(({ className, should_show_overlay }: TTradeAnima
     }
 
     const effectiveStopVisible = is_stop_button_visible || syncStatus.active;
+    const effectivePaused = Boolean(is_paused || syncStatus.isPaused);
 
     // Check if there are no active or saved bots
     const has_no_bots = !has_active_bot && !has_saved_bots;
@@ -245,16 +256,58 @@ const TradeAnimation = observer(({ className, should_show_overlay }: TTradeAnima
                     {button_props.text}
                 </Button>
             )}
+            {effectiveStopVisible && (
+                <button
+                    type='button'
+                    id='db-animation__pause-button'
+                    className={classNames('animation__pause-button', {
+                        'is-paused': effectivePaused,
+                    })}
+                    title={effectivePaused ? localize('Resume bot') : localize('Pause bot')}
+                    aria-label={effectivePaused ? localize('Resume bot') : localize('Pause bot')}
+                    onClick={() => {
+                        const activeRunner = typeof active_tab === 'number' ? getTabRunner(active_tab) : undefined;
+                        if (effectivePaused) {
+                            activeRunner?.resume?.();
+                            if (is_stop_button_visible) {
+                                onResumeButtonClick();
+                            } else {
+                                broadcastResumeAll('');
+                            }
+                        } else {
+                            activeRunner?.pause?.();
+                            if (is_stop_button_visible) {
+                                onPauseButtonClick();
+                            } else {
+                                broadcastPauseAll(localize('Paused'));
+                            }
+                        }
+                    }}
+                >
+                    {effectivePaused ? (
+                        <svg viewBox='0 0 24 24' width='16' height='16' fill='currentColor' aria-hidden='true'>
+                            <path d='M8 5.14v14l11-7-11-7z' />
+                        </svg>
+                    ) : (
+                        <svg viewBox='0 0 24 24' width='16' height='16' fill='currentColor' aria-hidden='true'>
+                            <path d='M6 5h4v14H6V5zm8 0h4v14h-4V5z' />
+                        </svg>
+                    )}
+                </button>
+            )}
             <div
                 className={classNames('animation__container', className, {
-                    'animation--running': contract_stage > 0,
+                    'animation--running': contract_stage > 0 && !effectivePaused,
+                    'animation--paused': effectivePaused,
                     'animation--completed': show_overlay,
                     'animation--disabled': is_disabled,
                 })}
             >
                 {show_overlay && <ContractResultOverlay profit={profit} />}
                 <span className='animation__text'>
-                    {syncStatus.active && syncStatus.label ? (
+                    {effectivePaused ? (
+                        localize('Paused')
+                    ) : syncStatus.active && syncStatus.label ? (
                         syncStatus.label
                     ) : (
                         <ContractStageText contract_stage={contract_stage} />

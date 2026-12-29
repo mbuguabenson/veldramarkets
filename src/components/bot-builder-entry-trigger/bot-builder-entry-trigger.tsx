@@ -9,6 +9,8 @@ import { useStore } from '@/hooks/useStore';
 import { parseBotConfig, applyBotConfigToXml } from '@/pages/terminal/bot-config-xml';
 import { useLiveTickStream } from '@/utils/live-tick-stream';
 import { registerTabRunner, RUN_SYNC_EVENTS, setRunSyncStatus } from '@/utils/run-sync';
+import { RESIZE_DIRS, useDraggablePanel } from '@/utils/use-draggable-panel';
+import '@/utils/draggable-panel.scss';
 import {
     createEntryTracker,
     evaluateSmartEntry,
@@ -24,6 +26,8 @@ import { localize } from '@deriv-com/translations';
 import './bot-builder-entry-trigger.scss';
 
 export const BOT_BUILDER_ENTRY_TOGGLE_EVENT = 'veldra.bot_builder.toggle_entry_panel';
+export const BOT_BUILDER_ENTRY_CONFIG_EVENT = 'veldra.bot_builder.entry_config_changed';
+export const BOT_BUILDER_ENTRY_USE_EVENT = 'veldra.bot_builder.use_entry_trigger';
 
 const BotBuilderEntryTrigger = observer(() => {
     const { dashboard, run_panel, transactions, client } = useStore();
@@ -42,18 +46,57 @@ const BotBuilderEntryTrigger = observer(() => {
     const processedIdsRef = React.useRef<Set<string>>(new Set());
     const firingRef = React.useRef(false);
 
+    const drag = useDraggablePanel({
+        storageKey: 'veldra_bb_entry_pos_v1',
+        defaultPos: () => ({
+            x: typeof window !== 'undefined' ? Math.max(12, Math.min(260, window.innerWidth - 390)) : 240,
+            y: 120,
+        }),
+        defaultSize: () => ({
+            width: typeof window !== 'undefined' ? Math.min(390, window.innerWidth - 20) : 380,
+            height: typeof window !== 'undefined' ? Math.min(540, window.innerHeight - 150) : 500,
+        }),
+        minWidth: 260,
+        minHeight: 200,
+    });
+
     armedRef.current = isArmed;
 
-    // Persist config
+    // Persist config & notify Bot Builder Digits Distribution panel in real time
     React.useEffect(() => {
         saveSmartEntryConfig(SMART_ENTRY_STORAGE_KEYS.BOT_BUILDER, entryCfg);
+        globalObserver.emit(BOT_BUILDER_ENTRY_CONFIG_EVENT, entryCfg);
     }, [entryCfg]);
 
     // Toggle drawer visibility from Bot Builder toolbar button
     React.useEffect(() => {
-        const onToggle = () => setIsOpen(prev => !prev);
+        const onToggle = () => {
+            setIsOpen(prev => {
+                const next = !prev;
+                if (next) drag.setIsMinimized(false);
+                return next;
+            });
+        };
+        const onUseEntry = (payload?: Partial<TSmartEntryConfig>) => {
+            if (payload && typeof payload === 'object') {
+                setEntryCfg(prev => ({
+                    ...prev,
+                    ...payload,
+                    enabled: true,
+                }));
+            } else {
+                setEntryCfg(prev => ({ ...prev, enabled: true }));
+            }
+            setIsOpen(true);
+            drag.setIsMinimized(false);
+        };
         globalObserver.register(BOT_BUILDER_ENTRY_TOGGLE_EVENT, onToggle);
-        return () => globalObserver.unregister(BOT_BUILDER_ENTRY_TOGGLE_EVENT, onToggle);
+        globalObserver.register(BOT_BUILDER_ENTRY_USE_EVENT, onUseEntry);
+        return () => {
+            globalObserver.unregister(BOT_BUILDER_ENTRY_TOGGLE_EVENT, onToggle);
+            globalObserver.unregister(BOT_BUILDER_ENTRY_USE_EVENT, onUseEntry);
+        };
+        // eslint-disable-next-line react-hooks/exhaustive-deps
     }, []);
 
     // Continuously sync ALL trade parameters (market, tradeType, contractType, prediction) from Bot Builder workspace
@@ -261,9 +304,10 @@ const BotBuilderEntryTrigger = observer(() => {
         }
     }, [transactions.transactions, transactions.transactions.length, isArmed, entryCfg, stream.digits, run_panel]);
 
-    // Register global Run/Stop button sync for Bot Builder tab when smart entry trigger is enabled
+    // Only intercept the main Run/Stop button when the user EXPLICITLY armed the Entry Trigger!
+    // Without arming, clicking Start/Run on Bot Builder ALWAYS runs immediately (ASAP).
     React.useEffect(() => {
-        if (!entryCfg.enabled || entryCfg.mode === 'off') return;
+        if (!isArmed) return;
         return registerTabRunner(DBOT_TABS.BOT_BUILDER, {
             run: () => {
                 if (!client.is_logged_in) {
@@ -279,22 +323,82 @@ const BotBuilderEntryTrigger = observer(() => {
             },
             isActive: () => armedRef.current || run_panel.is_running,
         });
-    }, [entryCfg.enabled, entryCfg.mode, client.is_logged_in, disarm, run_panel]);
+    }, [isArmed, client.is_logged_in, disarm, run_panel]);
 
     if (dashboard.active_tab !== DBOT_TABS.BOT_BUILDER || !isOpen) return null;
 
-    return (
-        <aside className='bb-entry-drawer'>
-            <div className='bb-entry-drawer__head'>
-                <div>
-                    <strong>{localize('Bot Builder Entry Trigger')}</strong>
-                    <span>
-                        {symbol} · {stream.lastQuote} · Digit <b>{stream.lastDigit ?? '-'}</b>
-                    </span>
-                </div>
-                <button type='button' onClick={() => setIsOpen(false)} aria-label={localize('Close')}>
+    if (drag.isMinimized) {
+        return (
+            <aside
+                ref={drag.panelRef as React.RefObject<HTMLElement>}
+                style={drag.style}
+                className={`bb-entry-pill${isArmed || run_panel.is_running ? ' is-active' : ''}${drag.isDragging ? ' is-dragging' : ''}`}
+                {...drag.dragHandleProps}
+                aria-label={localize('Bot Builder Entry Trigger')}
+            >
+                <span className='bb-drag-grip' aria-hidden='true'>⋮⋮</span>
+                <span className='bb-entry-pill__text'>
+                    {localize('Entry')} · <b>{symbol}</b>
+                </span>
+                <span className='bb-entry-pill__digit'>{stream.lastDigit ?? '-'}</span>
+                <button
+                    type='button'
+                    onClick={() => drag.setIsMinimized(false)}
+                    title={localize('Expand')}
+                    aria-label={localize('Expand')}
+                >
+                    □
+                </button>
+                <button
+                    type='button'
+                    onClick={() => setIsOpen(false)}
+                    title={localize('Close')}
+                    aria-label={localize('Close')}
+                >
                     ×
                 </button>
+            </aside>
+        );
+    }
+
+    return (
+        <aside
+            ref={drag.panelRef as React.RefObject<HTMLElement>}
+            style={drag.style}
+            className={`bb-entry-drawer${drag.isDragging || drag.isResizing ? ' is-dragging' : ''}`}
+        >
+            {RESIZE_DIRS.map(dir => (
+                <div key={dir} {...drag.getResizeHandleProps(dir)} />
+            ))}
+            <div className='bb-entry-drawer__scroll'>
+            <div className='bb-entry-drawer__head' {...drag.dragHandleProps}>
+                <div className='bb-entry-drawer__title-row'>
+                    <span className='bb-drag-grip' aria-hidden='true'>⋮⋮</span>
+                    <div>
+                        <strong>{localize('Bot Builder Entry Trigger')}</strong>
+                        <span>
+                            {symbol} · {stream.lastQuote} · Digit <b>{stream.lastDigit ?? '-'}</b>
+                        </span>
+                    </div>
+                </div>
+                <div className='bb-entry-drawer__head-btns'>
+                    <button
+                        type='button'
+                        onClick={() => drag.setIsMinimized(true)}
+                        title={localize('Minimize')}
+                        aria-label={localize('Minimize')}
+                    >
+                        −
+                    </button>
+                    <button
+                        type='button'
+                        onClick={() => setIsOpen(false)}
+                        title={localize('Close')}
+                        aria-label={localize('Close')}
+                    >
+                        ×
+                    </button>
+                </div>
             </div>
 
             <SmartEntryPanel
@@ -314,18 +418,33 @@ const BotBuilderEntryTrigger = observer(() => {
 
             <div className='bb-entry-drawer__actions'>
                 {!isArmed && !run_panel.is_running ? (
-                    <button
-                        type='button'
-                        className='bb-entry-btn bb-entry-btn--run'
-                        disabled={!entryCfg.enabled || entryCfg.mode === 'off'}
-                        onClick={() => {
-                            setIsArmed(true);
-                            setRunSyncStatus({ active: true, source: 'bot_builder', label: localize('Waiting Entry') });
-                            botNotification(localize('Entry trigger armed on {{s}}', { s: symbol }));
-                        }}
-                    >
-                        {localize('Arm & Auto-Run')}
-                    </button>
+                    <>
+                        <button
+                            type='button'
+                            className='bb-entry-btn bb-entry-btn--now'
+                            onClick={async () => {
+                                if (!client.is_logged_in) {
+                                    run_panel.showLoginDialog();
+                                    return;
+                                }
+                                await run_panel.onRunButtonClick();
+                            }}
+                        >
+                            {localize('Run ASAP')}
+                        </button>
+                        <button
+                            type='button'
+                            className='bb-entry-btn bb-entry-btn--run'
+                            disabled={!entryCfg.enabled || entryCfg.mode === 'off'}
+                            onClick={() => {
+                                setIsArmed(true);
+                                setRunSyncStatus({ active: true, source: 'bot_builder', label: localize('Waiting Entry') });
+                                botNotification(localize('Entry trigger armed on {{s}}', { s: symbol }));
+                            }}
+                        >
+                            {localize('Arm & Auto-Run')}
+                        </button>
+                    </>
                 ) : (
                     <button
                         type='button'
@@ -340,6 +459,7 @@ const BotBuilderEntryTrigger = observer(() => {
                             : `${localize('Stop')} (${burstDone})`}
                     </button>
                 )}
+            </div>
             </div>
         </aside>
     );

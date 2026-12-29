@@ -7,7 +7,7 @@ import { contract_stages, TContractStage } from '@/constants/contract-stage';
 import { run_panel } from '@/constants/run-panel';
 import { ErrorTypes, MessageTypes, observer, unrecoverable_errors } from '@/external/bot-skeleton';
 import { getSelectedTradeType } from '@/external/bot-skeleton/scratch/utils';
-import { broadcastStopAll } from '@/utils/run-sync';
+import { broadcastPauseAll, broadcastResumeAll, broadcastStopAll } from '@/utils/run-sync';
 import { handleBackendError, isBackendError } from '@/utils/error-handler';
 // import { journalError, switch_account_notification } from '@/utils/bot-notifications';
 import GTM from '@/utils/gtm';
@@ -40,6 +40,7 @@ export default class RunPanelStore {
             dialog_options: observable,
             has_open_contract: observable,
             is_running: observable,
+            is_paused: observable,
             is_statistics_info_modal_open: observable,
             is_drawer_open: observable,
             is_dialog_open: observable,
@@ -55,7 +56,11 @@ export default class RunPanelStore {
             setContractStage: action,
             setHasOpenContract: action,
             setIsRunning: action,
+            setIsPaused: action,
             onRunButtonClick: action,
+            onPauseButtonClick: action,
+            onResumeButtonClick: action,
+            togglePause: action,
             is_contract_buying_in_progress: observable,
             SetpurchaseInProgress: action,
             onStopButtonClick: action,
@@ -104,6 +109,7 @@ export default class RunPanelStore {
     dialog_options = {};
     has_open_contract = false;
     is_running = false;
+    is_paused = false;
     is_statistics_info_modal_open = false;
     is_drawer_open = true;
     is_dialog_open = false;
@@ -206,6 +212,7 @@ export default class RunPanelStore {
             )
         );
         runInAction(() => {
+            this.setIsPaused(false);
             this.setIsRunning(true);
             ui.setPromptHandler(true);
             this.toggleDrawer(true);
@@ -246,9 +253,31 @@ export default class RunPanelStore {
         }
     };
 
+    onPauseButtonClick = () => {
+        if (!this.is_running && !this.has_open_contract) return;
+        this.dbot.pauseBot?.();
+        this.setIsPaused(true);
+        broadcastPauseAll(localize('Paused'));
+    };
+
+    onResumeButtonClick = () => {
+        this.dbot.resumeBot?.();
+        this.setIsPaused(false);
+        broadcastResumeAll('');
+    };
+
+    togglePause = () => {
+        if (this.is_paused) {
+            this.onResumeButtonClick();
+        } else {
+            this.onPauseButtonClick();
+        }
+    };
+
     stopBot = () => {
         const { ui } = this.core;
 
+        this.setIsPaused(false);
         this.dbot.stopBot();
 
         ui.setPromptHandler(false);
@@ -289,6 +318,7 @@ export default class RunPanelStore {
     clearStat = () => {
         const { summary_card, journal, transactions } = this.root_store;
 
+        this.setIsPaused(false);
         this.setIsRunning(false);
         this.setHasOpenContract(false);
         this.clear();
@@ -576,6 +606,7 @@ export default class RunPanelStore {
     };
 
     onBotReadyEvent = () => {
+        this.setIsPaused(false);
         this.setIsRunning(false);
         observer.unregisterAll('bot.bot_ready');
     };
@@ -764,6 +795,11 @@ export default class RunPanelStore {
 
     setIsRunning = (is_running: boolean) => {
         this.is_running = is_running;
+        if (!is_running) this.is_paused = false;
+    };
+
+    setIsPaused = (is_paused: boolean) => {
+        this.is_paused = is_paused;
     };
 
     onMount = () => {

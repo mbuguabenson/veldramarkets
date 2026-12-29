@@ -1,0 +1,921 @@
+.bb-dp-panel {
+    position: fixed;
+    z-index: 40;
+    width: min(37.5rem, calc(100vw - 1.6rem));
+    max-height: calc(100vh - 2rem);
+    overflow: visible;
+    padding: 0;
+    border-radius: 1.6rem;
+    display: flex;
+    flex-direction: column;
+    color: #f8fafc;
+    background: rgba(9, 12, 16, 0.96);
+    backdrop-filter: blur(20px);
+    -webkit-backdrop-filter: blur(20px);
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    box-shadow: 0 24px 60px rgba(0, 0, 0, 0.65);
+
+    &__scroll {
+        flex: 1;
+        min-height: 0;
+        overflow-y: auto;
+        overflow-x: hidden;
+        padding: 0.9rem;
+        display: flex;
+        flex-direction: column;
+        gap: 0.95rem;
+        border-radius: inherit;
+        scrollbar-width: thin;
+    }
+
+    &.is-dragging {
+        box-shadow: 0 28px 70px rgba(0, 0, 0, 0.78);
+        opacity: 0.96;
+        user-select: none;
+    }
+
+    @media (max-width: 640px) {
+        width: min(35rem, calc(100vw - 1.4rem));
+        max-height: calc(100vh - 6rem);
+
+        &__scroll {
+            padding: 0.75rem;
+        }
+    }
+}
+
+.bb-dp-head-btns {
+    display: flex;
+    align-items: center;
+    gap: 0.35rem;
+    flex-shrink: 0;
+}
+
+.bb-dp-min-btn {
+    width: 2.5rem;
+    height: 2.5rem;
+    border-radius: 50%;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    background: rgba(255, 255, 255, 0.06);
+    color: #cbd5e1;
+    font-size: 1.35rem;
+    line-height: 1;
+    cursor: pointer;
+
+    &:hover {
+        background: rgba(255, 255, 255, 0.18);
+        color: #fff;
+    }
+}
+
+// Minimized draggable floating pill
+.bb-dp-pill {
+    position: fixed;
+    z-index: 41;
+    display: inline-flex;
+    align-items: center;
+    gap: 0.55rem;
+    padding: 0.48rem 0.6rem 0.48rem 0.7rem;
+    border-radius: 999px;
+    background: rgba(12, 16, 22, 0.95);
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    color: #f8fafc;
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
+    backdrop-filter: blur(18px);
+    -webkit-backdrop-filter: blur(18px);
+    user-select: none;
+
+    &.is-trade-now {
+        border-color: rgba(16, 185, 129, 0.85);
+        animation: bb-dp-glow-shadow 1.5s ease-in-out infinite;
+    }
+
+    &__sym {
+        font-size: 1.12rem;
+        font-weight: 900;
+        white-space: nowrap;
+    }
+
+    &__quote {
+        font-size: 1.08rem;
+        font-weight: 700;
+        color: #cbd5e1;
+        font-variant-numeric: tabular-nums;
+    }
+
+    &__digit {
+        min-width: 2.35rem;
+        height: 2.35rem;
+        padding: 0 0.4rem;
+        border-radius: 0.6rem;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        background: linear-gradient(145deg, #fb923c, #ea580c);
+        color: #fff;
+        font-size: 1.15rem;
+        font-weight: 900;
+    }
+
+    &__signal {
+        padding: 0.22rem 0.6rem;
+        border-radius: 999px;
+        background: #10b981;
+        color: #052e1c;
+        font-size: 0.92rem;
+        font-weight: 900;
+        letter-spacing: 0.04em;
+    }
+}
+
+.bb-dp-use-trigger-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.55rem;
+    width: 100%;
+    padding: 0.72rem 1rem;
+    border-radius: 0.85rem;
+    border: 1px solid rgba(249, 115, 22, 0.5);
+    background: linear-gradient(135deg, rgba(249, 115, 22, 0.16), rgba(234, 88, 12, 0.1));
+    color: #fdba74;
+    font-size: 1.08rem;
+    font-weight: 800;
+    cursor: pointer;
+    transition: background 0.15s ease, transform 0.14s ease, border-color 0.15s ease;
+
+    &:hover {
+        background: linear-gradient(135deg, rgba(249, 115, 22, 0.28), rgba(234, 88, 12, 0.18));
+        transform: translateY(-1px);
+    }
+
+    &.is-active {
+        border-color: rgba(16, 185, 129, 0.65);
+        background: linear-gradient(135deg, rgba(16, 185, 129, 0.2), rgba(5, 150, 105, 0.14));
+        color: #6ee7b7;
+    }
+}
+
+.bb-dp-card {
+    background: #10151b;
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    border-radius: 1.25rem;
+    padding: 1.15rem 1.2rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.9rem;
+
+    &__head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 0.8rem;
+
+        h3 {
+            margin: 0;
+            font-size: 1.32rem;
+            font-weight: 800;
+            color: #f8fafc;
+            letter-spacing: -0.01em;
+        }
+    }
+}
+
+// Card 1: ACTIVE MARKET
+.bb-dp-market {
+    &__top {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 0.6rem;
+    }
+
+    &__status {
+        display: flex;
+        align-items: center;
+        gap: 0.6rem;
+        min-width: 0;
+
+        strong {
+            font-size: 1.05rem;
+            font-weight: 800;
+            letter-spacing: 0.06em;
+            color: #94a3b8;
+        }
+    }
+
+    &__selector-row {
+        display: flex;
+        align-items: center;
+        gap: 0.8rem;
+    }
+
+    &__symbol {
+        font-size: 1.55rem;
+        font-weight: 900;
+        color: #ffffff;
+        letter-spacing: 0.01em;
+        white-space: nowrap;
+    }
+
+    &__select {
+        flex: 1;
+        min-width: 0;
+        height: 3.1rem;
+        padding: 0 0.9rem;
+        border-radius: 0.8rem;
+        border: 1px solid rgba(255, 255, 255, 0.16);
+        background: #161c24;
+        color: #f8fafc;
+        font-size: 1.12rem;
+        font-weight: 700;
+        outline: none;
+        cursor: pointer;
+
+        option {
+            background: #161c24;
+            color: #f8fafc;
+        }
+    }
+
+    &__price-row {
+        display: flex;
+        align-items: center;
+        gap: 0.7rem;
+    }
+
+    &__price {
+        font-size: 1.85rem;
+        font-weight: 900;
+        color: #ffffff;
+        font-variant-numeric: tabular-nums;
+        letter-spacing: -0.02em;
+    }
+
+    &__dir {
+        width: 2.3rem;
+        height: 2.3rem;
+        border-radius: 0.6rem;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        font-size: 1.1rem;
+
+        &.is-rise {
+            background: rgba(16, 185, 129, 0.2);
+            color: #34d399;
+        }
+        &.is-fall {
+            background: rgba(239, 68, 68, 0.2);
+            color: #f87171;
+        }
+        &.is-flat {
+            background: rgba(148, 163, 184, 0.15);
+            color: #94a3b8;
+        }
+    }
+
+    &__last-badge {
+        min-width: 3.9rem;
+        height: 3.9rem;
+        padding: 0 0.6rem;
+        border-radius: 0.95rem;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        font-size: 1.9rem;
+        font-weight: 900;
+        color: #ffffff;
+        background: linear-gradient(145deg, #fb923c, #ea580c);
+        box-shadow: 0 0 18px rgba(249, 115, 22, 0.52);
+        font-variant-numeric: tabular-nums;
+    }
+}
+
+.bb-dp-live-dot {
+    width: 0.85rem;
+    height: 0.85rem;
+    border-radius: 50%;
+    flex-shrink: 0;
+    background: #10b981;
+    box-shadow: 0 0 8px rgba(16, 185, 129, 0.9);
+    animation: bb-dp-pulse 1.8s ease-in-out infinite;
+}
+
+.bb-dp-ticks-badge {
+    padding: 0.22rem 0.7rem;
+    border-radius: 0.55rem;
+    font-size: 0.96rem;
+    font-weight: 800;
+    letter-spacing: 0.04em;
+    color: #fb923c;
+    background: rgba(249, 115, 22, 0.12);
+    border: 1px solid rgba(249, 115, 22, 0.42);
+}
+
+.bb-dp-close-btn {
+    width: 2.5rem;
+    height: 2.5rem;
+    border-radius: 50%;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    background: rgba(255, 255, 255, 0.06);
+    color: #cbd5e1;
+    font-size: 1.5rem;
+    line-height: 1;
+    cursor: pointer;
+
+    &:hover {
+        background: rgba(239, 68, 68, 0.25);
+        color: #fff;
+    }
+}
+
+.bb-dp-num-field {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5rem;
+
+    span {
+        font-size: 1.1rem;
+        font-weight: 700;
+        color: #94a3b8;
+    }
+
+    input {
+        width: 5.8rem;
+        height: 2.7rem;
+        padding: 0 0.6rem;
+        border-radius: 0.6rem;
+        border: 1px solid rgba(255, 255, 255, 0.18);
+        background: #171d25;
+        color: #f8fafc;
+        font-size: 1.15rem;
+        font-weight: 800;
+        text-align: center;
+        font-variant-numeric: tabular-nums;
+        outline: none;
+    }
+}
+
+// Card 2: Circular Percentage Rings (2 rows × 5)
+.bb-dp-rings-grid {
+    display: grid;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    gap: 0.75rem 0.5rem;
+    padding-bottom: 0.4rem;
+}
+
+.bb-dp-ring {
+    position: relative;
+    border: none;
+    background: transparent;
+    padding: 0;
+    width: 100%;
+    aspect-ratio: 1 / 1;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    color: inherit;
+
+    &__svg {
+        position: absolute;
+        inset: 0;
+        width: 100%;
+        height: 100%;
+    }
+
+    &__track {
+        fill: #141920;
+        stroke: rgba(148, 163, 184, 0.2);
+        stroke-width: 4;
+    }
+
+    &__arc {
+        fill: none;
+        stroke-width: 4.5;
+        stroke-linecap: round;
+        transition: stroke-dasharray 0.35s ease, stroke-dashoffset 0.35s ease, stroke 0.2s ease;
+    }
+
+    &__inner {
+        position: relative;
+        z-index: 1;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        line-height: 1.12;
+
+        b {
+            font-size: 1.32rem;
+            font-weight: 900;
+            color: #ffffff;
+        }
+
+        small {
+            font-size: 0.92rem;
+            font-weight: 700;
+            color: #cbd5e1;
+            font-variant-numeric: tabular-nums;
+        }
+    }
+
+    &__cursor {
+        position: absolute;
+        bottom: -0.75rem;
+        left: 50%;
+        transform: translateX(-50%);
+        width: 0;
+        height: 0;
+        border-left: 0.45rem solid transparent;
+        border-right: 0.45rem solid transparent;
+        border-bottom: 0.6rem solid #f97316;
+        filter: drop-shadow(0 0 5px rgba(249, 115, 22, 0.95));
+        animation: bb-dp-hop 0.85s ease-in-out infinite;
+    }
+
+    &.ring-green .bb-dp-ring__arc { stroke: #10b981; filter: drop-shadow(0 0 4px rgba(16, 185, 129, 0.55)); }
+    &.ring-red .bb-dp-ring__arc { stroke: #ef4444; filter: drop-shadow(0 0 4px rgba(239, 68, 68, 0.5)); }
+    &.ring-orange .bb-dp-ring__arc { stroke: #f97316; filter: drop-shadow(0 0 6px rgba(249, 115, 22, 0.7)); }
+    &.ring-slate .bb-dp-ring__arc { stroke: #6b88a6; }
+
+    &.is-barrier .bb-dp-ring__track {
+        stroke: rgba(249, 115, 22, 0.48);
+    }
+
+    &:hover .bb-dp-ring__track {
+        stroke: rgba(255, 255, 255, 0.35);
+    }
+}
+
+// Card 3: Last N digits Tile Grid
+.bb-dp-tiles-title {
+    display: flex;
+    align-items: baseline;
+    gap: 0.8rem;
+}
+
+.bb-dp-tiles-count {
+    font-size: 1.08rem;
+    font-weight: 700;
+    color: #94a3b8;
+    font-variant-numeric: tabular-nums;
+}
+
+.bb-dp-presets {
+    display: flex;
+    align-items: center;
+    gap: 0.45rem;
+}
+
+.bb-dp-preset-pill {
+    height: 2.35rem;
+    min-width: 3.6rem;
+    padding: 0 0.85rem;
+    border-radius: 0.55rem;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    background: #171d25;
+    color: #cbd5e1;
+    font-size: 1.02rem;
+    font-weight: 800;
+    cursor: pointer;
+    font-variant-numeric: tabular-nums;
+
+    &.is-active {
+        background: #f97316;
+        border-color: #f97316;
+        color: #fff;
+    }
+}
+
+.bb-dp-badges-row {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 0.6rem;
+}
+
+.bb-dp-guidance-pill {
+    border: 1px solid rgba(148, 163, 184, 0.3);
+    background: #1f2937;
+    color: #cbd5e1;
+    padding: 0.45rem 1.05rem;
+    border-radius: 0.55rem;
+    font-size: 1.08rem;
+    font-weight: 800;
+    cursor: pointer;
+    transition: all 0.15s ease;
+
+    &.is-on {
+        background: #10b981;
+        border-color: #10b981;
+        color: #052e1c;
+        box-shadow: 0 0 14px rgba(16, 185, 129, 0.35);
+    }
+}
+
+.bb-dp-strategy-pill {
+    border: 1px solid rgba(249, 115, 22, 0.45);
+    background: rgba(249, 115, 22, 0.12);
+    color: #fdba74;
+    padding: 0.38rem 0.95rem;
+    border-radius: 0.55rem;
+    font-size: 1.04rem;
+    font-weight: 800;
+    letter-spacing: 0.02em;
+    cursor: pointer;
+
+    &:hover {
+        background: rgba(249, 115, 22, 0.22);
+    }
+}
+
+.bb-dp-empty {
+    padding: 1.6rem;
+    text-align: center;
+    font-size: 1.12rem;
+    color: #94a3b8;
+}
+
+// 8-column rounded square tile grid
+.bb-dp-tiles-grid {
+    display: grid;
+    grid-template-columns: repeat(8, minmax(0, 1fr));
+    gap: 0.5rem;
+}
+
+.bb-dp-tile {
+    aspect-ratio: 1 / 1;
+    border-radius: 0.65rem;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 1.28rem;
+    font-weight: 900;
+    color: #ffffff;
+    font-variant-numeric: tabular-nums;
+    border: 1.5px solid transparent;
+
+    &.tone-blue { background: #2563eb; }
+    &.tone-red { background: #e11d48; }
+    &.tone-green { background: #059669; }
+    &.tone-orange { background: #ea580c; }
+    &.tone-grey { background: #475569; }
+
+    &.is-latest {
+        border-color: #fb923c;
+        box-shadow:
+            0 0 0 2px rgba(249, 115, 22, 0.85),
+            0 0 14px rgba(249, 115, 22, 0.75);
+        transform: scale(1.06);
+        z-index: 1;
+    }
+}
+
+// Legend + Pattern (5t)
+.bb-dp-legend-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 0.65rem;
+    padding-top: 0.2rem;
+}
+
+.bb-dp-legend {
+    display: flex;
+    align-items: center;
+    gap: 0.9rem;
+    font-size: 1.04rem;
+    font-weight: 700;
+    color: #cbd5e1;
+
+    span {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.35rem;
+    }
+
+    i {
+        width: 0.85rem;
+        height: 0.85rem;
+        border-radius: 50%;
+        display: inline-block;
+
+        &.dot-blue { background: #3b82f6; }
+        &.dot-red { background: #e11d48; }
+        &.dot-green { background: #10b981; }
+        &.dot-orange { background: #f97316; }
+        &.dot-grey { background: #64748b; }
+    }
+}
+
+.bb-dp-pattern {
+    display: flex;
+    align-items: center;
+    gap: 0.45rem;
+
+    > span {
+        font-size: 1.02rem;
+        font-weight: 700;
+        color: #94a3b8;
+    }
+
+    &__items {
+        display: flex;
+        align-items: center;
+        gap: 0.32rem;
+    }
+}
+
+.bb-dp-pat-chip {
+    width: 2.05rem;
+    height: 2.05rem;
+    border-radius: 0.42rem;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 0.98rem;
+    font-weight: 900;
+
+    &.tone-blue { background: rgba(37, 99, 235, 0.28); color: #93c5fd; border: 1px solid rgba(59, 130, 246, 0.45); }
+    &.tone-red { background: rgba(225, 29, 72, 0.24); color: #fda4af; border: 1px solid rgba(244, 63, 94, 0.45); }
+    &.tone-green { background: rgba(16, 185, 129, 0.22); color: #6ee7b7; border: 1px solid rgba(16, 185, 129, 0.45); }
+    &.tone-orange { background: rgba(249, 115, 22, 0.24); color: #fdba74; border: 1px solid rgba(249, 115, 22, 0.55); }
+    &.tone-grey { background: rgba(100, 116, 139, 0.25); color: #cbd5e1; border: 1px solid rgba(148, 163, 184, 0.4); }
+}
+
+// Entry guidance (waiting state matching screenshot)
+.bb-dp-guidance-box {
+    background: #141a22;
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    border-radius: 0.95rem;
+    padding: 0.95rem 1rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.65rem;
+
+    strong {
+        font-size: 1.18rem;
+        font-weight: 800;
+        color: #f8fafc;
+    }
+
+    &__pill {
+        display: inline-flex;
+        align-self: flex-start;
+        padding: 0.45rem 0.95rem;
+        border-radius: 0.55rem;
+        background: #1d242e;
+        border: 1px solid rgba(255, 255, 255, 0.12);
+        color: #cbd5e1;
+        font-size: 1.04rem;
+        font-weight: 700;
+    }
+}
+
+// Glowing TRADE NOW Card (when active strategy condition is met!)
+.bb-dp-trade-now {
+    position: relative;
+    padding: 0.2rem;
+    border-radius: 1.15rem;
+    overflow: hidden;
+    background: linear-gradient(135deg, #10b981, #22d3ee, #34d399, #f59e0b);
+    background-size: 260% 260%;
+    animation: bb-dp-glow-border 2.6s ease infinite, bb-dp-glow-shadow 1.5s ease-in-out infinite;
+
+    &__glow {
+        position: absolute;
+        inset: -30%;
+        background: radial-gradient(circle at 25% 25%, rgba(16, 185, 129, 0.45), transparent 62%);
+        pointer-events: none;
+    }
+
+    &__inner {
+        position: relative;
+        z-index: 1;
+        border-radius: 0.98rem;
+        padding: 1rem 1.05rem;
+        background: linear-gradient(155deg, rgba(6, 78, 59, 0.95), rgba(15, 23, 42, 0.96));
+        display: flex;
+        flex-direction: column;
+        gap: 0.5rem;
+    }
+
+    &__head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 0.5rem;
+    }
+
+    &__badge {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.5rem;
+        font-size: 1.3rem;
+        font-weight: 900;
+        letter-spacing: 0.06em;
+        color: #6ee7b7;
+        text-shadow: 0 0 14px rgba(52, 211, 153, 0.8);
+
+        i {
+            width: 0.85rem;
+            height: 0.85rem;
+            border-radius: 50%;
+            background: #34d399;
+            box-shadow: 0 0 10px #34d399;
+            animation: bb-dp-pulse 0.85s ease-in-out infinite;
+        }
+    }
+
+    &__digit {
+        padding: 0.18rem 0.65rem;
+        border-radius: 0.55rem;
+        font-size: 1.12rem;
+        font-weight: 900;
+        background: rgba(249, 115, 22, 0.25);
+        border: 1px solid rgba(251, 146, 60, 0.78);
+        color: #fed7aa;
+    }
+
+    &__pill {
+        display: inline-flex;
+        align-self: flex-start;
+        padding: 0.3rem 0.75rem;
+        border-radius: 0.5rem;
+        background: rgba(16, 185, 129, 0.2);
+        border: 1px solid rgba(52, 211, 153, 0.55);
+        color: #ecfdf5;
+        font-size: 1.02rem;
+        font-weight: 800;
+    }
+
+    &__detail {
+        margin: 0;
+        font-size: 1.05rem;
+        color: #d1fae5;
+        line-height: 1.3;
+    }
+
+    &__foot {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 0.6rem;
+        flex-wrap: wrap;
+
+        span {
+            font-size: 0.96rem;
+            font-weight: 600;
+            color: #a7f3d0;
+        }
+    }
+
+    &__run {
+        border: none;
+        border-radius: 999px;
+        padding: 0.45rem 1.15rem;
+        background: linear-gradient(135deg, #10b981, #059669);
+        color: #ffffff;
+        font-size: 1.05rem;
+        font-weight: 800;
+        cursor: pointer;
+        box-shadow: 0 4px 12px rgba(16, 185, 129, 0.5);
+    }
+}
+
+// High-Contrast Light Mode
+.theme--light {
+    .bb-dp-panel {
+        background: rgba(241, 245, 249, 0.97);
+        border-color: rgba(15, 23, 42, 0.14);
+        color: #0f172a;
+        box-shadow: 0 20px 52px rgba(15, 23, 42, 0.2);
+    }
+
+    .bb-dp-card {
+        background: #ffffff;
+        border-color: rgba(15, 23, 42, 0.1);
+
+        &__head h3 { color: #0f172a; }
+    }
+
+    .bb-dp-market {
+        &__status strong { color: #475569; }
+        &__symbol, &__price { color: #0f172a; }
+        &__select {
+            background: #f8fafc;
+            border-color: rgba(15, 23, 42, 0.16);
+            color: #0f172a;
+
+            option { background: #ffffff; color: #0f172a; }
+        }
+    }
+
+    .bb-dp-close-btn,
+    .bb-dp-min-btn {
+        background: rgba(15, 23, 42, 0.06);
+        border-color: rgba(15, 23, 42, 0.14);
+        color: #0f172a;
+    }
+
+    .bb-dp-pill {
+        background: rgba(255, 255, 255, 0.96);
+        border-color: rgba(15, 23, 42, 0.16);
+        color: #0f172a;
+
+        &__quote { color: #334155; }
+    }
+
+    .bb-dp-use-trigger-btn {
+        color: #c2410c;
+        background: rgba(249, 115, 22, 0.1);
+
+        &.is-active {
+            color: #047857;
+            background: rgba(16, 185, 129, 0.14);
+        }
+    }
+
+    .bb-dp-num-field {
+        span { color: #475569; }
+        input {
+            background: #f8fafc;
+            border-color: rgba(15, 23, 42, 0.16);
+            color: #0f172a;
+        }
+    }
+
+    .bb-dp-ring {
+        &__track {
+            fill: #f8fafc;
+            stroke: rgba(15, 23, 42, 0.1);
+        }
+        &__inner {
+            b { color: #0f172a; }
+            small { color: #334155; }
+        }
+    }
+
+    .bb-dp-tiles-count { color: #475569; }
+
+    .bb-dp-preset-pill {
+        background: #f1f5f9;
+        border-color: rgba(15, 23, 42, 0.12);
+        color: #334155;
+        &.is-active { color: #fff; }
+    }
+
+    .bb-dp-strategy-pill {
+        color: #c2410c;
+        background: rgba(249, 115, 22, 0.1);
+    }
+
+    .bb-dp-legend { color: #334155; }
+    .bb-dp-pattern > span { color: #475569; }
+
+    .bb-dp-pat-chip {
+        &.tone-blue { color: #1d4ed8; }
+        &.tone-red { color: #be123c; }
+        &.tone-green { color: #047857; }
+        &.tone-orange { color: #c2410c; }
+        &.tone-grey { color: #334155; }
+    }
+
+    .bb-dp-guidance-box {
+        background: #f8fafc;
+        border-color: rgba(15, 23, 42, 0.1);
+        strong { color: #0f172a; }
+        &__pill {
+            background: #ffffff;
+            border-color: rgba(15, 23, 42, 0.14);
+            color: #334155;
+        }
+    }
+}
+
+@keyframes bb-dp-pulse {
+    0%, 100% { transform: scale(1); opacity: 1; }
+    50% { transform: scale(1.2); opacity: 0.72; }
+}
+
+@keyframes bb-dp-hop {
+    0%, 100% { transform: translateX(-50%) translateY(0); }
+    50% { transform: translateX(-50%) translateY(-3px); }
+}
+
+@keyframes bb-dp-glow-border {
+    0% { background-position: 0% 50%; }
+    50% { background-position: 100% 50%; }
+    100% { background-position: 0% 50%; }
+}
+
+@keyframes bb-dp-glow-shadow {
+    0%, 100% {
+        box-shadow: 0 0 12px rgba(16, 185, 129, 0.45), 0 0 26px rgba(34, 211, 238, 0.22);
+    }
+    50% {
+        box-shadow: 0 0 22px rgba(16, 185, 129, 0.8), 0 0 40px rgba(34, 211, 238, 0.48);
+    }
+}

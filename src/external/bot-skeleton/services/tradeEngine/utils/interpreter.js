@@ -39,6 +39,8 @@ const Interpreter = () => {
     let bot = Interface($scope);
     let interpreter = {};
     let onFinish;
+    let paused = false;
+    let pendingLoop = false;
 
     $scope.observer.register('REVERT', watchName =>
         revert(watchName === 'before' ? $scope.beforeState : $scope.duringState)
@@ -49,6 +51,8 @@ const Interpreter = () => {
         bot = Interface($scope);
         interpreter = {};
         onFinish = () => {};
+        paused = false;
+        pendingLoop = false;
     }
 
     function revert(state) {
@@ -58,8 +62,31 @@ const Interpreter = () => {
     }
 
     function loop() {
-        if ($scope.stopped || !interpreter.run()) {
+        if ($scope.stopped) {
+            pendingLoop = false;
             onFinish(interpreter.pseudoToNative(interpreter.value));
+            return;
+        }
+        if (paused) {
+            pendingLoop = true;
+            return;
+        }
+        pendingLoop = false;
+        if (!interpreter.run()) {
+            onFinish(interpreter.pseudoToNative(interpreter.value));
+        }
+    }
+
+    function pause() {
+        paused = true;
+    }
+
+    function resume() {
+        if (!paused) return;
+        paused = false;
+        if (pendingLoop && !$scope.stopped) {
+            pendingLoop = false;
+            loop();
         }
     }
 
@@ -203,6 +230,8 @@ const Interpreter = () => {
         return new Promise((resolve, reject) => {
             try {
                 $scope.stopped = true;
+                paused = false;
+                pendingLoop = false;
                 $scope.is_error_triggered = false;
                 globalObserver.emit('bot.stop');
                 const { ticksService } = $scope;
@@ -270,6 +299,8 @@ const Interpreter = () => {
 
             $scope.observer.register('Error', onError);
 
+            paused = false;
+            pendingLoop = false;
             interpreter = new JSInterpreter(code, initFunc);
             onFinish = resolve;
 
@@ -277,7 +308,7 @@ const Interpreter = () => {
         });
     }
 
-    return { stop, run, terminateSession, bot, unsubscribeFromTicksService };
+    return { stop, pause, resume, run, terminateSession, bot, unsubscribeFromTicksService };
 };
 export default Interpreter;
 

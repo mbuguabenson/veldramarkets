@@ -9,6 +9,7 @@ import { localize } from '@deriv-com/translations';
 import { useDevice } from '@deriv-com/ui';
 import { TBlocklyEvents } from 'Types';
 import LoadModal from '../../components/load-modal';
+import BotBuilderDigitsPanel from '../../components/bot-builder-digits-panel';
 import BotBuilderEntryTrigger from '../../components/bot-builder-entry-trigger/bot-builder-entry-trigger';
 import SaveModal from '../dashboard/bot-list/save-modal';
 import BotBuilderTourHandler from '../tutorials/dbot-tours/bot-builder-tour';
@@ -125,6 +126,7 @@ const BotBuilder = observer(() => {
                 </div>
             </div>
             {active_tab === 1 && <BotBuilderTourHandler is_mobile={!isDesktop} />}
+            <BotBuilderDigitsPanel />
             <BotBuilderEntryTrigger />
             {/* removed this outside from toolbar becuase it needs to loaded seperately without dependency */}
             <LoadModal />

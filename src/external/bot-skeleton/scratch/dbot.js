@@ -36,6 +36,7 @@ class DBot {
         this.before_run_funcs = [];
         this.symbol = null;
         this.is_bot_running = false;
+        this.is_bot_paused = false;
         this.autosave_timer = null;
         this.autosave_unload_handler = null;
     }
@@ -367,6 +368,7 @@ class DBot {
             if (!this.interpreter.bot.tradeEngine.checkTicksPromiseExists()) this.interpreter = Interpreter();
 
             this.is_bot_running = true;
+            this.is_bot_paused = false;
 
             api_base.setIsRunning(true);
             this.interpreter.run(code).catch(error => {
@@ -457,6 +459,18 @@ class DBot {
             `;
     }
 
+    pauseBot() {
+        if (!this.is_bot_running || !this.interpreter?.pause) return;
+        this.is_bot_paused = true;
+        this.interpreter.pause();
+    }
+
+    resumeBot() {
+        if (!this.is_bot_running || !this.interpreter?.resume) return;
+        this.is_bot_paused = false;
+        this.interpreter.resume();
+    }
+
     /**
      * Instructs the interpreter to stop the bot. If there is an active trade
      * that trade will be completed first to reflect correct contract status in UI.
@@ -465,6 +479,7 @@ class DBot {
         if (api_base.is_stopping) return;
 
         api_base.setIsRunning(false);
+        this.is_bot_paused = false;
 
         await this.interpreter.stop();
         this.is_bot_running = false;
@@ -478,6 +493,7 @@ class DBot {
      * Immediately instructs the interpreter to terminate the WS connection and bot.
      */
     async terminateBot() {
+        this.is_bot_paused = false;
         if (this.interpreter) {
             await this.interpreter.terminateSession();
             this.interpreter = null;

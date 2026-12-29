@@ -1,0 +1,95 @@
+// Shared 8-direction resize handles for draggable Bot Builder floating cards
+.bb-resize-handle {
+    position: absolute;
+    z-index: 50;
+    touch-action: none;
+    user-select: none;
+
+    &--n {
+        top: -4px;
+        left: 14px;
+        right: 14px;
+        height: 10px;
+        cursor: ns-resize;
+    }
+
+    &--s {
+        bottom: -4px;
+        left: 14px;
+        right: 14px;
+        height: 10px;
+        cursor: ns-resize;
+    }
+
+    &--e {
+        right: -4px;
+        top: 14px;
+        bottom: 14px;
+        width: 10px;
+        cursor: ew-resize;
+    }
+
+    &--w {
+        left: -4px;
+        top: 14px;
+        bottom: 14px;
+        width: 10px;
+        cursor: ew-resize;
+    }
+
+    &--nw {
+        top: -5px;
+        left: -5px;
+        width: 16px;
+        height: 16px;
+        cursor: nwse-resize;
+    }
+
+    &--ne {
+        top: -5px;
+        right: -5px;
+        width: 16px;
+        height: 16px;
+        cursor: nesw-resize;
+    }
+
+    &--sw {
+        bottom: -5px;
+        left: -5px;
+        width: 16px;
+        height: 16px;
+        cursor: nesw-resize;
+    }
+
+    &--se {
+        bottom: -5px;
+        right: -5px;
+        width: 18px;
+        height: 18px;
+        cursor: nwse-resize;
+
+        // Subtle visible bottom-right corner grip indicator
+        &::after {
+            content: '';
+            position: absolute;
+            right: 7px;
+            bottom: 7px;
+            width: 8px;
+            height: 8px;
+            border-right: 2px solid rgba(148, 163, 184, 0.55);
+            border-bottom: 2px solid rgba(148, 163, 184, 0.55);
+            border-radius: 0 0 3px 0;
+            pointer-events: none;
+        }
+    }
+
+    &:hover {
+        &::after {
+            border-color: #f97316;
+        }
+    }
+}
+
+.theme--light .bb-resize-handle--se::after {
+    border-color: rgba(51, 65, 85, 0.45);
+}
