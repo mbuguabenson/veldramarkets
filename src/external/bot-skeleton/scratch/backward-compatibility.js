@@ -619,12 +619,11 @@ export default class BlockConversion {
                 case 'field': {
                     const field_name = el_block_child.getAttribute('name');
                     const field = block.getField(field_name);
-                    const field_value = el_block_child.textContent || '';
 
                     if (field) {
                         if (field instanceof window.Blockly.FieldVariable) {
                             const variable_id = el_block_child.getAttribute('id');
-                            const variable_name = field_value.trim();
+                            const variable_name = el_block_child.innerText.trim();
                             const variable = window.Blockly.Variables.getOrCreateVariablePackage(
                                 this.workspace,
                                 variable_id,
@@ -634,7 +633,7 @@ export default class BlockConversion {
                             this.workspace_variables[variable.id_] = variable_name;
                             field.setValue(variable.id_);
                         } else {
-                            field.setValue(field_value);
+                            field.setValue(el_block_child.innerText);
                         }
                     }
                     break;

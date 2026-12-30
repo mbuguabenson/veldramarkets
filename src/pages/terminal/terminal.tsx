@@ -11,7 +11,6 @@ import { scanBestMarkets, TMarketScore } from '@/utils/best-market-scanner';
 import { formatCountdown, getRealClockWindow, useRealClockWindow } from '@/utils/clock-window';
 import { useLiveTickStream } from '@/utils/live-tick-stream';
 import { registerTabRunner, RUN_SYNC_EVENTS, setRunSyncStatus } from '@/utils/run-sync';
-import { useSmartEntryEnginePause } from '@/utils/smart-entry-pause';
 import {
     createEntryTracker,
     evaluateSmartEntry,
@@ -395,15 +394,6 @@ const Terminal = observer(({ handleTabChange }: TTerminalProps) => {
             tickId: live_entry_stream.tickSequence,
         });
     }, [live_entry_stream.digits, live_entry_stream.lastUpdatedAt, live_entry_stream.tickSequence, smart_entry, config.symbol, config.tradeType, config.contractType, config.prediction]);
-
-    useSmartEntryEnginePause({
-        enabled: is_auto_armed && smart_entry.enabled && smart_entry.mode !== 'off',
-        ready: Boolean(smart_entry_eval?.ready),
-        isRunning: run_panel.is_running || run_panel.has_open_contract,
-        isPaused: run_panel.is_paused,
-        onPause: run_panel.onPauseButtonClick,
-        onResume: run_panel.onResumeButtonClick,
-    });
 
     // Persist instant strategies automatically
     React.useEffect(() => {

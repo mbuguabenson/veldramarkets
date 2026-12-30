@@ -21,7 +21,6 @@ import { scanBestMarkets, TMarketScore } from '@/utils/best-market-scanner';
 import { formatCountdown, getRealClockWindow, useRealClockWindow } from '@/utils/clock-window';
 import { useLiveTickStream } from '@/utils/live-tick-stream';
 import { registerTabRunner, RUN_SYNC_EVENTS, setRunSyncStatus } from '@/utils/run-sync';
-import { useSmartEntryEnginePause } from '@/utils/smart-entry-pause';
 import {
     createEntryTracker,
     DEFAULT_SMART_ENTRY,
@@ -891,17 +890,6 @@ const StrategyBuilder = observer(({ handleTabChange }: TStrategyBuilderProps) =>
             tickId: activeStream.tickSequence,
         });
     }, [activeStream.digits, activeStream.lastUpdatedAt, activeStream.tickSequence, barsCard?.smartEntry, barsCard?.symbol, barsCard?.tradeType, barsCard?.contractType, barsCard?.prediction]);
-
-    useSmartEntryEnginePause({
-        enabled:
-            is_auto_armed &&
-            Boolean(barsCard?.smartEntry?.enabled && barsCard.smartEntry.mode !== 'off'),
-        ready: Boolean(activeSmartEval?.ready),
-        isRunning: run_panel.is_running || run_panel.has_open_contract,
-        isPaused: run_panel.is_paused,
-        onPause: run_panel.onPauseButtonClick,
-        onResume: run_panel.onResumeButtonClick,
-    });
 
     // Auto-launch when waiting card's Smart Entry Trigger OR Entry Logic Bar/% clauses become READY
     React.useEffect(() => {
