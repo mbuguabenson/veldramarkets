@@ -24,6 +24,7 @@ import {
 } from '@/utils/smart-entry-engine';
 import { isSpeedModeEnabled } from '@/utils/speed-mode';
 import { terminalDirectEngine } from '@/utils/terminal-direct-engine';
+import { validateTerminalStake } from '@/utils/terminal-direct-risk';
 import { formatDisplayMoney, useDisplayCurrency } from '@/utils/usd-kes-rate';
 import { contract_stages } from '@/constants/contract-stage';
 import { run_panel as run_panel_tabs } from '@/constants/run-panel';
@@ -149,11 +150,11 @@ const makeInstantStrategy = (index: number, overrides?: Partial<TInstantStrategy
     tradeType: index % 2 === 0 ? 'overunder' : 'evenodd',
     contractType: index % 2 === 0 ? 'DIGITOVER' : 'DIGITEVEN',
     prediction: '3',
-    stake: '1',
+    stake: '',
     ticks: '1',
-    martingale: '2',
-    takeProfit: '10',
-    stopLoss: '20',
+    martingale: '',
+    takeProfit: '',
+    stopLoss: '',
     burstRuns: 3,
     reanalyzePauseSec: 10,
     conditions: [makeClause(index % 2 === 0 ? 'last_n_gt' : 'last_n_even', 3, 4)],
@@ -223,6 +224,8 @@ const readPresets = (): TSavedPreset[] => {
 };
 
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+const normalizeStakeInput = (value: unknown): string =>
+    typeof value === 'string' || typeof value === 'number' ? String(value) : '';
 
 const Terminal = observer(({ handleTabChange }: TTerminalProps) => {
     const { run_panel, transactions, journal, summary_card, client, blockly_store, save_modal } = useStore();
@@ -270,15 +273,17 @@ const Terminal = observer(({ handleTabChange }: TTerminalProps) => {
         tradeTypeCategory: 'digits',
         tradeType: 'evenodd',
         contractType: 'DIGITEVEN',
-        stake: '1',
+        stake: '',
         takeProfit: '',
         stopLoss: '',
-        martingale: '2',
+        martingale: '',
         duration: '1',
         durationUnit: 't',
         prediction: '3',
         ...(saved_settings?.config || {}),
+        stake: normalizeStakeInput(saved_settings?.config?.stake),
     }));
+    const stakeValidationError = validateTerminalStake(config.stake, client.currency || 'USD', client.balance);
 
     // Multi-Strategy Instant Builder State
     const [instant_strategies, setInstantStrategies] = React.useState<TInstantStrategyCard[]>(loadSavedInstantStrategies);
@@ -648,7 +653,14 @@ const Terminal = observer(({ handleTabChange }: TTerminalProps) => {
     const waitForEngineIdle = async (timeoutMs = 5000) => {
         const started = Date.now();
         while (Date.now() - started < timeoutMs) {
-            if (!api_base.is_stopping && !run_panel.is_running && !run_panel.has_open_contract) return true;
+            if (
+                !api_base.is_stopping &&
+                !run_panel.is_running &&
+                !run_panel.has_open_contract &&
+                !terminalDirectEngine.isRunning() &&
+                !terminalDirectEngine.hasOpenContract()
+            )
+                return true;
             await sleep(150);
         }
         return false;
@@ -660,21 +672,33 @@ const Terminal = observer(({ handleTabChange }: TTerminalProps) => {
                 run_panel.showLoginDialog();
                 return false;
             }
+            const strategyStake = xmlOverride ? parseBotConfig(xmlOverride).stake : config.stake;
+            const stakeError = validateTerminalStake(strategyStake, client.currency || 'USD', client.balance);
+            if (stakeError) {
+                botNotification(localize(stakeError));
+                return false;
+            }
             const mkt = marketOverride || current_market;
 
             // Headless Direct CMD Execution: bypass Blockly XML & JSInterpreter completely for zero lag!
             if (direct_cmd_mode && !xmlOverride) {
-                if (run_panel.is_running || run_panel.has_open_contract) {
+                const directEngineWasActive =
+                    terminalDirectEngine.isRunning() || terminalDirectEngine.hasOpenContract();
+                if (!directEngineWasActive && (run_panel.is_running || run_panel.has_open_contract)) {
                     run_panel.stopBot();
                 }
                 setWaitingEntry(false);
                 waiting_entry_ref.current = false;
                 setRunSyncStatus({ active: true, source: 'terminal', label: `CMD · ${mkt.symbol}` });
-                terminalDirectEngine.start({
+                const directStarted = terminalDirectEngine.start({
                     symbol: mkt.symbol,
                     contractType: config.contractType || 'DIGITEVEN',
-                    stake: Math.max(0.35, Number(config.stake) || 1),
+                    stake: Number(config.stake),
+                    maxStake: Number(client.balance),
+                    maxOpenContracts: 2,
                     currency: client.currency || 'USD',
+                    balance: Number(client.balance),
+                    getAvailableBalance: () => Number(client.balance),
                     duration: Math.max(1, Number(config.duration) || 1),
                     durationUnit: config.durationUnit || 't',
                     prediction: config.prediction !== '' ? Number(config.prediction) : undefined,
@@ -683,11 +707,26 @@ const Terminal = observer(({ handleTabChange }: TTerminalProps) => {
                     takeProfit: Number(config.takeProfit) || undefined,
                     stopLoss: Number(config.stopLoss) || undefined,
                     onLog: logTerm,
+                    onTradeSettled: ({ profit, won, totalProfit, runs }) => {
+                        const result = won ? 'WIN' : 'LOSS';
+                        const tradeCurrency = client.currency || 'USD';
+                        logTerm(
+                            `CMD ${result} · ${formatMoney(profit, tradeCurrency, true)} · Session ${formatMoney(totalProfit, tradeCurrency, true)} · Trade ${runs}`,
+                            won ? 'ok' : 'warn'
+                        );
+                    },
                     onStatusChange: st => {
                         if (st === 'paused') {
                             setRunSyncStatus({ active: true, isPaused: true, source: 'terminal', label: 'CMD Paused' });
                         } else if (st === 'running') {
                             setRunSyncStatus({ active: true, isPaused: false, source: 'terminal', label: `CMD · ${mkt.symbol}` });
+                        } else if (st === 'reconciling') {
+                            setRunSyncStatus({
+                                active: true,
+                                isPaused: true,
+                                source: 'terminal',
+                                label: 'CMD · Reconciliation required',
+                            });
                         } else if (st === 'stopped') {
                             setRunSyncStatus({ active: false, source: null, label: '' });
                         }
@@ -712,8 +751,15 @@ const Terminal = observer(({ handleTabChange }: TTerminalProps) => {
                         return check.pause ? { allow: false, reason: check.reason } : { allow: true };
                     },
                 });
-                if (reason) logTerm(`${reason} → Direct CMD started on ${mkt.symbol}`, 'ok');
-                return true;
+                if (directStarted || terminalDirectEngine.hasOpenContract()) {
+                    run_panel.unregisterBotListeners();
+                    run_panel.registerBotListeners();
+                    run_panel.setHasOpenContract(true);
+                } else {
+                    run_panel.unregisterBotListeners();
+                }
+                if (reason && directStarted) logTerm(`${reason} → Direct CMD started on ${mkt.symbol}`, 'ok');
+                return directStarted;
             }
 
             const workspace = window.Blockly?.derivWorkspace;
@@ -727,9 +773,15 @@ const Terminal = observer(({ handleTabChange }: TTerminalProps) => {
             switching_ref.current = true;
             setIsSwitching(true);
             try {
-                if (run_panel.is_running || run_panel.has_open_contract) {
+                const directEngineWasActive =
+                    terminalDirectEngine.isRunning() || terminalDirectEngine.hasOpenContract();
+                if (directEngineWasActive) terminalDirectEngine.stop(true, 'Strategy handover');
+                if (!directEngineWasActive && (run_panel.is_running || run_panel.has_open_contract)) {
                     run_panel.onStopButtonClick();
-                    await waitForEngineIdle(5000);
+                }
+                if (!(await waitForEngineIdle(5000))) {
+                    botNotification(localize('The previous strategy is still active; the new launch was cancelled.'));
+                    return false;
                 }
 
                 const cooldownMs = isSpeedModeEnabled() ? 0 : Math.max(0, Number(cooldown_sec) || 0) * 1000;
@@ -796,11 +848,12 @@ const Terminal = observer(({ handleTabChange }: TTerminalProps) => {
                 setRunSyncStatus({ active: false, source: null, label: '' });
             }
             // Always stop Direct CMD engine synchronously first
-            if (terminalDirectEngine.isRunning() || terminalDirectEngine.hasOpenContract()) {
+            const directEngineWasActive = terminalDirectEngine.isRunning() || terminalDirectEngine.hasOpenContract();
+            if (directEngineWasActive) {
                 terminalDirectEngine.stop(true, reason);
             }
             // Hard-clear stopping lock if a previous stop hung, and always pause + stop bot safely
-            if (run_panel.is_running || run_panel.has_open_contract || run_panel.is_paused) {
+            if (!directEngineWasActive && (run_panel.is_running || run_panel.has_open_contract || run_panel.is_paused)) {
                 run_panel.onPauseButtonClick?.();
                 api_base.is_stopping = false;
                 run_panel.stopBot();
@@ -1004,7 +1057,9 @@ const Terminal = observer(({ handleTabChange }: TTerminalProps) => {
         terminalDirectEngine.updateConfig({
             symbol: config.symbol,
             contractType: config.contractType || 'DIGITEVEN',
-            stake: Math.max(0.35, Number(config.stake) || 1),
+            stake: Number(config.stake),
+            currency: client.currency || 'USD',
+            balance: Number(client.balance),
             duration: Math.max(1, Number(config.duration) || 1),
             durationUnit: config.durationUnit || 't',
             prediction: config.prediction !== '' ? Number(config.prediction) : undefined,
@@ -1024,6 +1079,7 @@ const Terminal = observer(({ handleTabChange }: TTerminalProps) => {
         config.martingale,
         config.takeProfit,
         config.stopLoss,
+        client.balance,
     ]);
 
     // LIVE: Sync dynamic Differ prediction on the running Terminal + TradeEngine whenever signal shifts
@@ -2023,7 +2079,7 @@ const Terminal = observer(({ handleTabChange }: TTerminalProps) => {
                                     <div className='inst-card__grid'>
                                         <label className='bot-terminal__field'>
                                             <span>{localize('Stake')}</span>
-                                            <input type='number' min='0.35' step='0.01' value={card.stake} onChange={e => updateInstantCard(card.id, { stake: e.target.value })} />
+                                            <input type='number' min='0.35' step='0.01' placeholder={localize('Required')} value={card.stake} onChange={e => updateInstantCard(card.id, { stake: e.target.value })} />
                                         </label>
                                         <label className='bot-terminal__field'>
                                             <span>{localize('Ticks')}</span>
@@ -2031,15 +2087,15 @@ const Terminal = observer(({ handleTabChange }: TTerminalProps) => {
                                         </label>
                                         <label className='bot-terminal__field'>
                                             <span>{localize('Martingale')}</span>
-                                            <input type='number' min='1' step='0.05' value={card.martingale} onChange={e => updateInstantCard(card.id, { martingale: e.target.value })} />
+                                            <input type='number' min='1' step='0.05' placeholder={localize('Optional')} value={card.martingale} onChange={e => updateInstantCard(card.id, { martingale: e.target.value })} />
                                         </label>
                                         <label className='bot-terminal__field'>
                                             <span>{localize('TP')}</span>
-                                            <input type='number' min='0' step='0.01' value={card.takeProfit} onChange={e => updateInstantCard(card.id, { takeProfit: e.target.value })} />
+                                            <input type='number' min='0' step='0.01' placeholder={localize('Optional')} value={card.takeProfit} onChange={e => updateInstantCard(card.id, { takeProfit: e.target.value })} />
                                         </label>
                                         <label className='bot-terminal__field'>
                                             <span>{localize('SL')}</span>
-                                            <input type='number' min='0' step='0.01' value={card.stopLoss} onChange={e => updateInstantCard(card.id, { stopLoss: e.target.value })} />
+                                            <input type='number' min='0' step='0.01' placeholder={localize('Optional')} value={card.stopLoss} onChange={e => updateInstantCard(card.id, { stopLoss: e.target.value })} />
                                         </label>
                                         <label className='bot-terminal__field'>
                                             <span>{localize('Burst Runs')}</span>
@@ -2239,7 +2295,8 @@ const Terminal = observer(({ handleTabChange }: TTerminalProps) => {
                                 )}
                                 <label className='bot-terminal__field'>
                                     <span>{localize('Stake')} {parsed_meta?.detected.stake && <em>XML</em>}</span>
-                                    <input type='number' min='0.35' step='0.01' placeholder='1.00' value={config.stake} onChange={e => setConfig(prev => ({ ...prev, stake: e.target.value }))} />
+                                    <input type='number' min='0.35' step='0.01' placeholder={localize('Required')} value={config.stake} aria-invalid={Boolean(stakeValidationError)} aria-describedby={stakeValidationError ? 'terminal-stake-error' : undefined} onChange={e => setConfig(prev => ({ ...prev, stake: e.target.value }))} />
+                                    {stakeValidationError && <small id='terminal-stake-error' className='bot-terminal__stake-error'>{localize(stakeValidationError)}</small>}
                                 </label>
                                 <label className='bot-terminal__field'>
                                     <span>{localize('Ticks / Duration')} {parsed_meta?.detected.duration && <em>XML</em>}</span>
@@ -2264,7 +2321,7 @@ const Terminal = observer(({ handleTabChange }: TTerminalProps) => {
                                 </label>
                                 <label className='bot-terminal__field'>
                                     <span>{localize('Martingale')} {parsed_meta?.detected.martingale && <em>XML</em>}</span>
-                                    <input type='number' min='1' step='0.05' placeholder='2.0' value={config.martingale} onChange={e => setConfig(prev => ({ ...prev, martingale: e.target.value }))} />
+                                    <input type='number' min='1' step='0.05' placeholder={localize('Optional')} value={config.martingale} onChange={e => setConfig(prev => ({ ...prev, martingale: e.target.value }))} />
                                 </label>
                             </div>
 

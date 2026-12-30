@@ -106,7 +106,7 @@ export const startHeartbeat = (api, onDead, interval = 30000, timeout = 20000) =
  * Sends a purchase exactly once. If the link drops while waiting, the trade may or may not exist,
  * so it fails with PurchaseUnknown, which must never be retried automatically.
  */
-export const sendPurchase = (api, request, unknown_message) => {
+export const sendPurchase = (api, request, unknown_message, timeoutMs = 10000) => {
     const socket = api?.connection;
     if (!socket || socket.readyState !== 1) {
         // Nothing was sent, so the normal retry is safe.
@@ -114,21 +114,48 @@ export const sendPurchase = (api, request, unknown_message) => {
         return Promise.reject({ name: error.code, msg_type: 'buy', error });
     }
     return new Promise((resolve, reject) => {
+        let settled = false;
+        let timeout;
+        const cleanup = () => {
+            socket.removeEventListener('close', failUnknown);
+            if (timeout) clearTimeout(timeout);
+        };
         const failUnknown = () => {
+            if (settled) return;
+            settled = true;
+            cleanup();
             const error = { code: 'PurchaseUnknown', msg_type: 'buy', message: unknown_message };
             reject({ name: error.code, msg_type: 'buy', error });
         };
-        const cleanup = () => socket.removeEventListener('close', failUnknown);
         socket.addEventListener('close', failUnknown);
-        api.send(request).then(
+        timeout = setTimeout(failUnknown, timeoutMs);
+        let requestPromise;
+        try {
+            requestPromise = api.send(request);
+        } catch (error) {
+            settled = true;
+            cleanup();
+            reject(error);
+            return;
+        }
+        Promise.resolve(requestPromise).then(
             response => {
+                if (settled) return;
+                settled = true;
                 cleanup();
                 resolve(response);
             },
             error => {
+                if (settled) return;
                 cleanup();
-                if (socket.readyState !== 1) failUnknown();
-                else reject(error);
+                if (socket.readyState !== 1) {
+                    settled = true;
+                    const unknownError = { code: 'PurchaseUnknown', msg_type: 'buy', message: unknown_message };
+                    reject({ name: unknownError.code, msg_type: 'buy', error: unknownError });
+                } else {
+                    settled = true;
+                    reject(error);
+                }
             }
         );
     });

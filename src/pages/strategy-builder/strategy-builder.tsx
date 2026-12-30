@@ -31,6 +31,7 @@ import {
     TSmartEntryConfig,
 } from '@/utils/smart-entry-engine';
 import { isSpeedModeEnabled } from '@/utils/speed-mode';
+import { terminalDirectEngine } from '@/utils/terminal-direct-engine';
 import { sendBotToTerminal } from '@/utils/terminal-bridge';
 import { formatDisplayMoney, useDisplayCurrency } from '@/utils/usd-kes-rate';
 import { localize } from '@deriv-com/translations';
@@ -334,7 +335,14 @@ const StrategyBuilder = observer(({ handleTabChange }: TStrategyBuilderProps) =>
     const waitForEngineIdle = async (timeoutMs = 5000) => {
         const started = Date.now();
         while (Date.now() - started < timeoutMs) {
-            if (!api_base.is_stopping && !run_panel.is_running && !run_panel.has_open_contract) return true;
+            if (
+                !api_base.is_stopping &&
+                !run_panel.is_running &&
+                !run_panel.has_open_contract &&
+                !terminalDirectEngine.isRunning() &&
+                !terminalDirectEngine.hasOpenContract()
+            )
+                return true;
             await sleep(150);
         }
         return false;
@@ -369,11 +377,15 @@ const StrategyBuilder = observer(({ handleTabChange }: TStrategyBuilderProps) =>
             setBurstDone(0);
 
             try {
+                if (terminalDirectEngine.isRunning()) terminalDirectEngine.stop(true, 'Strategy handover');
                 if (run_panel.is_running || run_panel.has_open_contract || run_panel.is_paused) {
                     run_panel.onPauseButtonClick?.();
                     api_base.is_stopping = false;
                     run_panel.stopBot();
-                    await waitForEngineIdle(2500);
+                }
+                if (!(await waitForEngineIdle(2500))) {
+                    botNotification(localize('The previous strategy is still active; the new launch was cancelled.'));
+                    return false;
                 }
                 if (!user_wants_running_ref.current) return false;
 
@@ -834,7 +846,11 @@ const StrategyBuilder = observer(({ handleTabChange }: TStrategyBuilderProps) =>
         }
         if (run_panel.is_running || run_panel.has_open_contract || run_panel.is_paused) {
             run_panel.stopBot();
-            await waitForEngineIdle(2000);
+        }
+        if (terminalDirectEngine.isRunning()) terminalDirectEngine.stop(true, 'Bot Builder handover');
+        if (!(await waitForEngineIdle(2000))) {
+            botNotification(localize('The previous strategy is still active; open in Bot Builder was cancelled.'));
+            return;
         }
         api_base.is_stopping = false;
         let res = await load({

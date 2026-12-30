@@ -2,12 +2,18 @@
 import { api_base, observer as globalObserver } from '@/external/bot-skeleton';
 import { onApiMessage, onConnectionRestored, sendPurchase } from '@/external/bot-skeleton/services/api/connection-bus';
 import { isSpeedModeEnabled } from '@/utils/speed-mode';
+import {
+    getDirectTradeBlockReason,
+    getNextMartingaleStake,
+    validateTerminalStake,
+} from '@/utils/terminal-direct-risk';
 
 export type TDirectEngineConfig = {
     symbol: string;
     contractType: string;
     stake: number;
     currency: string;
+    balance?: number;
     duration: number;
     durationUnit: string;
     prediction?: number;
@@ -15,6 +21,7 @@ export type TDirectEngineConfig = {
     martingale?: number;
     takeProfit?: number;
     stopLoss?: number;
+    getAvailableBalance?: () => number;
     onLog?: (text: string, tone?: 'info' | 'ok' | 'warn' | 'err') => void;
     onTradeSettled?: (info: {
         contractId: string;
@@ -25,7 +32,10 @@ export type TDirectEngineConfig = {
         wins: number;
         losses: number;
     }) => void;
-    onStatusChange?: (status: 'idle' | 'running' | 'paused' | 'stopped') => void;
+    maxStake?: number;
+    maxOpenContracts?: number;
+    maxMartingaleSteps?: number;
+    onStatusChange?: (status: 'idle' | 'running' | 'paused' | 'stopped' | 'reconciling') => void;
     shouldAllowTrade?: () => { allow: boolean; reason?: string };
 };
 
@@ -34,18 +44,22 @@ const NEEDS_BARRIER = new Set(['HIGHER', 'LOWER', 'CALLE', 'PUTE', 'TOUCH', 'NOT
 
 const normalizeContractType = (ct: string): string => {
     const u = (ct || '').toUpperCase().trim();
-    if (!u || u === 'BOTH') return 'DIGITEVEN';
-    return u;
+    return u || 'DIGITEVEN';
 };
 
-class TerminalDirectEngine {
+export class TerminalDirectEngine {
     private running = false;
     private paused = false;
     private inFlightOrder = false;
     private activeContracts = new Map<string, { boughtAt: number; stake: number; lastUpdateAt: number }>();
+    private settlingContracts = new Map<string, { boughtAt: number; stake: number; lastUpdateAt: number }>();
+    private openContractCapWarned = false;
     private config: TDirectEngineConfig | null = null;
     private baseStake = 1;
     private currentStake = 1;
+    private martingaleSteps = 0;
+    private inFlightStake = 0;
+    private unknownPurchase = false;
     private totalProfit = 0;
     private runs = 0;
     private wins = 0;
@@ -58,6 +72,8 @@ class TerminalDirectEngine {
     private restoreSub: { unsubscribe?: () => void } | null = null;
     private watchdogTimer: ReturnType<typeof setInterval> | null = null;
     private lastActivityAt = 0;
+    private stopEventRequested = false;
+    private stopEventEmitted = false;
 
     isRunning(): boolean {
         return this.running;
@@ -68,7 +84,7 @@ class TerminalDirectEngine {
     }
 
     hasOpenContract(): boolean {
-        return this.activeContracts.size > 0;
+        return this.inFlightOrder || this.activeContracts.size > 0 || this.settlingContracts.size > 0;
     }
 
     getStats() {
@@ -81,16 +97,49 @@ class TerminalDirectEngine {
         };
     }
 
+    private getAvailableBalance(): number | undefined {
+        const balance = Number(this.config?.getAvailableBalance?.() ?? this.config?.balance);
+        return Number.isFinite(balance) ? balance : undefined;
+    }
+
+    private getMaxStake(): number {
+        const balance = this.getAvailableBalance();
+        const configuredMax = Number(this.config?.maxStake);
+        if (balance !== undefined) {
+            return Number.isFinite(configuredMax) ? Math.min(configuredMax, balance) : balance;
+        }
+        return Number.isFinite(configuredMax) ? configuredMax : this.baseStake;
+    }
+
     /**
      * Hot-patch live config (prediction, symbol, contractType, stake, TP/SL, martingale)
      * with ZERO restart delay — applies immediately on the very next tick.
      */
     updateConfig(patch: Partial<TDirectEngineConfig>) {
         if (!this.config) return;
+        if (patch.contractType?.trim().toUpperCase() === 'BOTH') {
+            this.pause('Contract type “both” is not supported by Direct CMD.');
+            return;
+        }
+        if (patch.stake !== undefined) {
+            const stakeError = validateTerminalStake(
+                patch.stake,
+                patch.currency || this.config.currency,
+                patch.balance ?? this.getAvailableBalance()
+            );
+            if (stakeError) {
+                this.pause(`Invalid stake: ${stakeError}`);
+                return;
+            }
+        }
         const prevSym = this.config.symbol;
+        const previousBaseStake = this.baseStake;
         this.config = { ...this.config, ...patch };
         if (typeof patch.stake === 'number' && Number.isFinite(patch.stake) && patch.stake > 0) {
             this.baseStake = patch.stake;
+            if (this.config.maxStake === previousBaseStake * 2) {
+                this.config.maxStake = this.baseStake * 2;
+            }
             if (this.activeContracts.size === 0 && this.runs === 0) {
                 this.currentStake = patch.stake;
             }
@@ -100,14 +149,51 @@ class TerminalDirectEngine {
         }
     }
 
-    start(cfg: TDirectEngineConfig) {
-        this.stop(false);
+    start(cfg: TDirectEngineConfig): boolean {
+        if (cfg.contractType?.trim().toUpperCase() === 'BOTH') {
+            cfg.onLog?.('[CMD] Contract type "both" is unsupported in Direct CMD; choose one contract side.', 'err');
+            cfg.onStatusChange?.('stopped');
+            return false;
+        }
+        if (this.running || this.activeContracts.size > 0 || this.inFlightOrder) this.stop(false);
+        if (this.unknownPurchase) {
+            cfg.onLog?.('[CMD] Start blocked: a purchase result is unknown and must be reconciled first.', 'err');
+            cfg.onStatusChange?.('reconciling');
+            return false;
+        }
+        if (this.settlingContracts.size > 0 || this.inFlightOrder) {
+            cfg.onLog?.('[CMD] Start blocked: existing contracts must settle before restarting.', 'warn');
+            cfg.onStatusChange?.('stopped');
+            return false;
+        }
+        const baseStake = Number(cfg.stake);
+        const availableBalance = Number(cfg.getAvailableBalance?.() ?? cfg.balance);
+        const stakeError = validateTerminalStake(baseStake, cfg.currency, availableBalance);
+        if (stakeError) {
+            cfg.onLog?.(`[CMD] Start blocked: ${stakeError}`, 'err');
+            cfg.onStatusChange?.('stopped');
+            return false;
+        }
+        const maxStake = Number(cfg.maxStake);
+        const maxOpenContracts = Number(cfg.maxOpenContracts);
+        const maxMartingaleSteps = Number(cfg.maxMartingaleSteps);
         this.config = {
             ...cfg,
             contractType: normalizeContractType(cfg.contractType),
+            maxStake:
+                Number.isFinite(maxStake) && maxStake >= baseStake
+                    ? Math.min(maxStake, availableBalance)
+                    : availableBalance,
+            maxOpenContracts:
+                Number.isInteger(maxOpenContracts) && maxOpenContracts > 0 ? maxOpenContracts : 2,
+            maxMartingaleSteps:
+                Number.isInteger(maxMartingaleSteps) && maxMartingaleSteps >= 0
+                    ? maxMartingaleSteps
+                    : Number.POSITIVE_INFINITY,
         };
-        this.baseStake = Math.max(0.35, Number(cfg.stake) || 1);
+        this.baseStake = baseStake;
         this.currentStake = this.baseStake;
+        this.martingaleSteps = 0;
         this.totalProfit = 0;
         this.runs = 0;
         this.wins = 0;
@@ -116,7 +202,8 @@ class TerminalDirectEngine {
         this.lastBoughtSymbol = null;
         this.lastSeenEpoch = null;
         this.activeContracts.clear();
-        this.inFlightOrder = false;
+        this.stopEventRequested = false;
+        this.stopEventEmitted = false;
         this.running = true;
         this.paused = false;
         this.lastActivityAt = Date.now();
@@ -137,6 +224,7 @@ class TerminalDirectEngine {
 
         // Fire immediately if connection is live and we're allowed to trade
         this.tryBuyNextTick(this.lastSeenEpoch ?? undefined);
+        return true;
     }
 
     pause(reason?: string) {
@@ -158,14 +246,29 @@ class TerminalDirectEngine {
         const wasRunning = this.running;
         this.running = false;
         this.paused = false;
-        this.inFlightOrder = false;
+        this.activeContracts.forEach((contract, contractId) => this.settlingContracts.set(contractId, contract));
         this.activeContracts.clear();
-        this.detachListeners();
+        this.detachListeners(this.settlingContracts.size > 0 || this.inFlightOrder);
         this.forgetTicks();
         if (wasRunning || emitStop) {
-            globalObserver.emit('bot.stop');
+            this.stopEventRequested = true;
             this.config?.onStatusChange?.('stopped');
             if (reason) this.config?.onLog?.(`[CMD] STOPPED: ${reason}`, 'warn');
+            this.emitStopWhenSettled();
+        }
+    }
+
+    private emitStopWhenSettled() {
+        if (
+            this.stopEventRequested &&
+            !this.stopEventEmitted &&
+            !this.running &&
+            !this.inFlightOrder &&
+            this.activeContracts.size === 0 &&
+            this.settlingContracts.size === 0
+        ) {
+            this.stopEventEmitted = true;
+            globalObserver.emit('bot.stop');
         }
     }
 
@@ -173,9 +276,10 @@ class TerminalDirectEngine {
         this.detachListeners();
 
         this.msgSub = onApiMessage(({ data }) => {
-            if (!data || !this.running) return;
+            if (!data) return;
 
             if (data.msg_type === 'tick' && data.tick) {
+                if (!this.running) return;
                 if (data.tick.symbol !== this.config?.symbol) return;
                 const epoch = Number(data.tick.epoch);
                 if (Number.isFinite(epoch)) {
@@ -197,7 +301,7 @@ class TerminalDirectEngine {
             if (data.msg_type === 'proposal_open_contract' && data.proposal_open_contract) {
                 const poc = data.proposal_open_contract;
                 const cid = String(poc.contract_id || '');
-                const tracked = this.activeContracts.get(cid);
+                const tracked = this.activeContracts.get(cid) || this.settlingContracts.get(cid);
                 if (!tracked) return;
                 const now = Date.now();
                 tracked.lastUpdateAt = now;
@@ -213,19 +317,40 @@ class TerminalDirectEngine {
                     const profit = Number(poc.profit) || 0;
                     const won = profit > 0;
                     this.activeContracts.delete(cid);
+                    this.settlingContracts.delete(cid);
+                    this.openContractCapWarned = false;
                     this.runs += 1;
                     this.totalProfit += profit;
-                    if (won) {
+                    if (won && this.running) {
                         this.wins += 1;
                         this.currentStake = this.baseStake;
-                    } else {
+                        this.martingaleSteps = 0;
+                    } else if (!won && this.running) {
                         this.losses += 1;
                         const mult = Number(this.config?.martingale);
                         if (Number.isFinite(mult) && mult > 1) {
-                            this.currentStake = Number((this.currentStake * mult).toFixed(2));
+                            const progression = getNextMartingaleStake(
+                                this.currentStake,
+                                mult,
+                                this.baseStake,
+                                this.martingaleSteps,
+                                this.getMaxStake(),
+                                Number(this.config?.maxMartingaleSteps)
+                            );
+                            if ('reason' in progression) {
+                                this.stop(true, `Martingale limit reached (${progression.reason})`);
+                            } else {
+                                this.currentStake = progression.stake;
+                                this.martingaleSteps = progression.steps;
+                            }
                         } else {
                             this.currentStake = this.baseStake;
+                            this.martingaleSteps = 0;
                         }
+                    } else if (won) {
+                        this.wins += 1;
+                    } else {
+                        this.losses += 1;
                     }
 
                     globalObserver.emit('contract.status', {
@@ -255,6 +380,10 @@ class TerminalDirectEngine {
                         this.stop(true, `Stop Loss hit (${this.totalProfit.toFixed(2)} ${this.config?.currency})`);
                         return;
                     }
+                    if (!this.running && this.settlingContracts.size === 0 && !this.inFlightOrder) {
+                        this.detachListeners();
+                    }
+                    this.emitStopWhenSettled();
                 }
             }
         });
@@ -264,7 +393,8 @@ class TerminalDirectEngine {
             this.config.onLog?.('[CMD] Connection restored — resyncing ticks & open contracts...', 'info');
             this.subscribeTicks(this.config.symbol);
             if (api_base.api) {
-                this.activeContracts.forEach((_, cid) => {
+                const contracts = new Map([...this.settlingContracts, ...this.activeContracts]);
+                contracts.forEach((_, cid) => {
                     Promise.resolve(
                         api_base.api.send({ proposal_open_contract: 1, contract_id: cid, subscribe: 1 })
                     ).catch(() => {});
@@ -294,9 +424,11 @@ class TerminalDirectEngine {
         }, 2500);
     }
 
-    private detachListeners() {
-        this.msgSub?.unsubscribe?.();
-        this.msgSub = null;
+    private detachListeners(keepContractMessages = false) {
+        if (!keepContractMessages) {
+            this.msgSub?.unsubscribe?.();
+            this.msgSub = null;
+        }
         this.restoreSub?.unsubscribe?.();
         this.restoreSub = null;
         if (this.watchdogTimer) {
@@ -335,7 +467,7 @@ class TerminalDirectEngine {
     private async tryBuyNextTick(epoch?: number) {
         const speedMode = isSpeedModeEnabled();
         if (!this.running || this.paused || this.inFlightOrder || !this.config) return;
-        if (!speedMode && this.activeContracts.size > 0) return;
+        if (!speedMode && (this.activeContracts.size > 0 || this.settlingContracts.size > 0)) return;
         if (!api_base.api || api_base.api.connection?.readyState !== 1) return;
 
         // Live signal / weakening check right before every buy
@@ -357,7 +489,44 @@ class TerminalDirectEngine {
         }
 
         const ct = normalizeContractType(this.config.contractType);
+        if (ct === 'BOTH') {
+            this.stop(true, 'Contract type "both" is unsupported in Direct CMD.');
+            return;
+        }
         const amount = Number(this.currentStake.toFixed(2));
+        const availableBalance = this.getAvailableBalance();
+        const stakeError = validateTerminalStake(amount, this.config.currency, availableBalance);
+        if (stakeError) {
+            this.stop(true, `Purchase blocked: ${stakeError}`);
+            return;
+        }
+        const openStake =
+            [...this.activeContracts.values(), ...this.settlingContracts.values()].reduce(
+                (total, contract) => total + contract.stake,
+                0
+            ) + this.inFlightStake;
+        const openContracts = this.activeContracts.size + this.settlingContracts.size + (this.inFlightOrder ? 1 : 0);
+        const blockedReason = getDirectTradeBlockReason({
+            stake: amount,
+            maxStake: this.getMaxStake(),
+            openContracts,
+            maxOpenContracts: Number(this.config.maxOpenContracts),
+            settledProfit: this.totalProfit,
+            openStake,
+            balance: availableBalance,
+            stopLoss: this.config.stopLoss,
+        });
+        if (blockedReason) {
+            if (blockedReason === 'MAX_OPEN_CONTRACTS') {
+                if (!this.openContractCapWarned) {
+                    this.config.onLog?.('[CMD] Entry held: maximum open contracts reached.', 'warn');
+                    this.openContractCapWarned = true;
+                }
+                return;
+            }
+            this.stop(true, `Purchase blocked by risk limit (${blockedReason})`);
+            return;
+        }
         const params: Record<string, unknown> = {
             amount,
             basis: 'stake',
@@ -381,6 +550,7 @@ class TerminalDirectEngine {
         };
 
         this.inFlightOrder = true;
+        this.inFlightStake = amount;
         this.lastBoughtEpoch = epoch ?? null;
         this.lastBoughtSymbol = this.config.symbol;
         this.lastActivityAt = Date.now();
@@ -396,14 +566,15 @@ class TerminalDirectEngine {
                 buyReq,
                 'Connection dropped during direct order. Check open positions before restarting.'
             );
-            if (!this.running) return;
             const buy = res?.buy;
             if (!buy?.contract_id) {
                 throw new Error(res?.error?.message || 'Order rejected without contract ID');
             }
             const cid = String(buy.contract_id);
             const now = Date.now();
-            this.activeContracts.set(cid, { boughtAt: now, stake: amount, lastUpdateAt: now });
+            const contract = { boughtAt: now, stake: amount, lastUpdateAt: now };
+            if (this.running) this.activeContracts.set(cid, contract);
+            else this.settlingContracts.set(cid, contract);
             globalObserver.emit('contract.status', {
                 id: 'contract.purchase_received',
                 data: buy.transaction_id,
@@ -417,7 +588,19 @@ class TerminalDirectEngine {
             const msg = err?.error?.message || err?.message || String(err);
             const code = err?.error?.code || '';
             this.config?.onLog?.(`[CMD] Order error (${code || 'NET'}): ${msg}`, 'err');
-            if (code === 'InvalidToken' || code === 'InsufficientBalance') {
+            if (code === 'PurchaseUnknown') {
+                this.unknownPurchase = true;
+                this.running = false;
+                this.paused = false;
+                this.detachListeners(this.settlingContracts.size > 0 || this.activeContracts.size > 0);
+                this.forgetTicks();
+                this.stopEventRequested = true;
+                this.config?.onStatusChange?.('reconciling');
+                this.config?.onLog?.(
+                    '[CMD] Trading locked: verify open contracts and account history before starting again.',
+                    'err'
+                );
+            } else if (code === 'InvalidToken' || code === 'InsufficientBalance') {
                 this.stop(true, msg);
             } else {
                 // Allow retry on the very next tick instead of hanging
@@ -425,6 +608,11 @@ class TerminalDirectEngine {
             }
         } finally {
             this.inFlightOrder = false;
+            this.inFlightStake = 0;
+            this.emitStopWhenSettled();
+            if (!this.running && this.activeContracts.size === 0 && this.settlingContracts.size === 0) {
+                this.detachListeners();
+            }
         }
     }
 }

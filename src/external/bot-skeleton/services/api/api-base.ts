@@ -561,13 +561,17 @@ class APIBase {
         // Resetting timeout resolvers using the actual stored timer handle (not the array index)
         const global_timeouts = globalObserver.getState('global_timeouts') ?? [];
 
-        global_timeouts.forEach((timeout: ReturnType<typeof setTimeout> | { timer?: ReturnType<typeof setTimeout> }) => {
+        Object.values(global_timeouts).forEach(
+            (timeout: ReturnType<typeof setTimeout> | { timer?: ReturnType<typeof setTimeout>; cancel?: () => void }) => {
             if (typeof timeout === 'number') {
                 clearTimeout(timeout);
             } else if (timeout && typeof timeout === 'object' && 'timer' in timeout && timeout.timer) {
                 clearTimeout(timeout.timer);
+                timeout.cancel?.();
             }
-        });
+            }
+        );
+        globalObserver.setState({ global_timeouts: [] });
     }
 }
 

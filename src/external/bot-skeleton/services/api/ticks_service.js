@@ -282,38 +282,46 @@ export default class TicksService {
             style,
         };
         return new Promise((resolve, reject) => {
-            if (!api_base.api) resolve([]);
-            doUntilDone(() => api_base.api.send(request_object), ['AlreadySubscribed'], api_base)
-                .then(r => {
-                    if (style === 'ticks') {
-                        const ticks = historyToTicks(r.history);
+            if (!api_base.api) {
+                reject(new Error('Deriv API is unavailable while requesting tick history.'));
+                return;
+            }
 
-                        this.updateTicksAndCallListeners(symbol, ticks);
-                        resolve(ticks);
-                    } else {
-                        const candles = parseCandles(r.candles);
+            const applyResponse = response => {
+                if (style === 'ticks') {
+                    const ticks = historyToTicks(response.history);
+                    this.updateTicksAndCallListeners(symbol, ticks);
+                    return ticks;
+                }
 
-                        this.updateCandlesAndCallListeners([symbol, Number(granularity)], candles);
+                const candles = parseCandles(response.candles);
+                this.updateCandlesAndCallListeners([symbol, Number(granularity)], candles);
+                return candles;
+            };
 
-                        resolve(candles);
-                    }
-                })
+            doUntilDone(() => api_base.api.send(request_object), [], api_base)
+                .then(response => resolve(applyResponse(response)))
                 .catch(error => {
-                    // Handle AlreadySubscribed errors gracefully - they're not fatal
-                    if (error?.error?.code === 'AlreadySubscribed') {
-                        // For AlreadySubscribed errors, we can still resolve with existing data
-                        if (style === 'ticks' && this.ticks.has(symbol)) {
-                            resolve(this.ticks.get(symbol));
-                        } else if (style === 'candles' && this.candles.hasIn([symbol, Number(granularity)])) {
-                            resolve(this.candles.getIn([symbol, Number(granularity)]));
-                        } else {
-                            resolve([]);
-                        }
+                    if (error?.error?.code !== 'AlreadySubscribed') {
+                        reject(error);
                         return;
                     }
-                    // Don't clear auth data for InvalidSymbol errors as it causes unwanted logouts
-                    // InvalidSymbol errors can occur for various reasons and don't necessarily mean the user is unauthorized
-                    reject(error);
+
+                    const cachedData =
+                        style === 'ticks'
+                            ? this.ticks.get(symbol)
+                            : this.candles.getIn([symbol, Number(granularity)]);
+                    if (cachedData) {
+                        resolve(cachedData);
+                        return;
+                    }
+
+                    const historyRequest = { ...request_object };
+                    delete historyRequest.subscribe;
+                    Promise.resolve()
+                        .then(() => api_base.api.send(historyRequest))
+                        .then(response => resolve(applyResponse(response)))
+                        .catch(reject);
                 });
         });
     }

@@ -198,15 +198,19 @@ const Interpreter = () => {
         return new Promise((resolve, reject) => {
             try {
                 const global_timeouts = globalObserver.getState('global_timeouts') ?? [];
-                const is_timeouts_cancellable = Object.keys(global_timeouts).every(
-                    timeout => global_timeouts[timeout].is_cancellable
-                );
+                const pending_timeouts = Object.entries(global_timeouts);
+                const is_timeouts_cancellable = pending_timeouts.every(([, timeout]) => timeout.is_cancellable);
 
                 if (!bot.tradeEngine.contractId && is_timeouts_cancellable) {
                     api_base.is_stopping = true;
                     // When user is rate limited, allow them to stop the bot immediately
                     // granted there is no active contract.
-                    global_timeouts.forEach(timeout => clearTimeout(global_timeouts[timeout]));
+                    pending_timeouts.forEach(([timeout_id, timeout]) => {
+                        clearTimeout(timeout.timer || Number(timeout_id));
+                        delete global_timeouts[timeout_id];
+                        timeout.cancel?.();
+                    });
+                    globalObserver.setState({ global_timeouts });
                     terminateSession().then(() => {
                         api_base.is_stopping = false;
                         resolve();

@@ -140,10 +140,12 @@ const getBackoffDelayInMs = (error_obj, delay_index) => {
 
     const { error = {}, msg_type = '', echo_req = {} } = error_obj;
     const { code = '', message = '' } = error;
+    const request_label = [msg_type || localize('unknown'), code, message].filter(Boolean).join(': ');
     let message_to_print = '';
-    const trade_type_block = Blockly.derivWorkspace
-        .getAllBlocks(true)
-        .find(block => block.type === 'trade_definition_tradetype');
+    const workspace = typeof Blockly !== 'undefined' ? Blockly.derivWorkspace : null;
+    const trade_type_block = workspace?.getAllBlocks?.(true)?.find(
+        block => block.type === 'trade_definition_tradetype'
+    );
     const selected_trade_type = trade_type_block?.getFieldValue('TRADETYPECAT_LIST') || '';
     const { TRADE_TYPE_CATEGORY_NAMES } = config();
 
@@ -169,14 +171,14 @@ const getBackoffDelayInMs = (error_obj, delay_index) => {
 
             default:
                 message_to_print = getLocalizedErrorMessage('RequestFailed', {
-                    message_type: msg_type || localize('unknown'),
+                    message_type: request_label,
                     delay: next_delay_in_seconds,
                 });
                 break;
         }
     } else {
         message_to_print = getLocalizedErrorMessage('RequestFailed', {
-            message_type: msg_type || localize('unknown'),
+            message_type: request_label,
             delay: next_delay_in_seconds,
         });
     }
@@ -246,27 +248,32 @@ export const recoverFromError = (promiseFn, recoverFn, errors_to_ignore, delay_i
                         new Promise(recoverResolve => {
                             const getGlobalTimeouts = () => globalObserver.getState('global_timeouts') ?? [];
 
-                            const timeout = setTimeout(
-                                () => {
-                                    const global_timeouts = getGlobalTimeouts();
-                                    delete global_timeouts[timeout];
-                                    globalObserver.setState(global_timeouts);
-                                    recoverResolve();
-                                },
-                                getBackoffDelayInMs(error, delay_index)
-                            );
-
                             const global_timeouts = getGlobalTimeouts();
                             const cancellable_timeouts = ['buy'];
                             const msg_type = findValueByKeyRecursively(error, 'msg_type');
+                            let timeout;
+                            const finishDelay = shouldRetry => {
+                                clearTimeout(timeout);
+                                const pending_timeouts = getGlobalTimeouts();
+                                delete pending_timeouts[timeout];
+                                globalObserver.setState({ global_timeouts: pending_timeouts });
+                                recoverResolve(shouldRetry);
+                            };
 
+                            timeout = setTimeout(
+                                () => finishDelay(!api_base || (api_base.is_running && !api_base.is_stopping)),
+                                getBackoffDelayInMs(error, delay_index)
+                            );
                             global_timeouts[timeout] = {
+                                timer: timeout,
                                 is_cancellable: cancellable_timeouts.includes(msg_type),
                                 msg_type,
+                                cancel: () => finishDelay(false),
                             };
 
                             globalObserver.setState({ global_timeouts });
-                        })
+                        }),
+                    error
                 );
             });
         } else {
@@ -285,9 +292,12 @@ export const doUntilDone = (promiseFn, errors_to_ignore, api_base) => {
     let delay_index = 1;
 
     return new Promise((resolve, reject) => {
-        const recoverFn = (error_code, makeDelay) => {
+        const recoverFn = (error_code, makeDelay, error) => {
             delay_index++;
-            makeDelay().then(repeatFn);
+            makeDelay().then(shouldRetry => {
+                if (shouldRetry) repeatFn();
+                else reject(error);
+            });
         };
 
         const repeatFn = () => {
