@@ -9,6 +9,7 @@ import { useStore } from '@/hooks/useStore';
 import { parseBotConfig, applyBotConfigToXml } from '@/pages/terminal/bot-config-xml';
 import { useLiveTickStream } from '@/utils/live-tick-stream';
 import { registerTabRunner, RUN_SYNC_EVENTS, setRunSyncStatus } from '@/utils/run-sync';
+import { useSmartEntryEnginePause } from '@/utils/smart-entry-pause';
 import { RESIZE_DIRS, useDraggablePanel } from '@/utils/use-draggable-panel';
 import '@/utils/draggable-panel.scss';
 import {
@@ -166,6 +167,15 @@ const BotBuilderEntryTrigger = observer(() => {
             tickId: stream.tickSequence,
         });
     }, [stream.digits, stream.lastUpdatedAt, stream.tickSequence, entryCfg, wsTrade]);
+
+    useSmartEntryEnginePause({
+        enabled: isArmed && entryCfg.enabled && entryCfg.mode !== 'off',
+        ready: Boolean(evaluation?.ready),
+        isRunning: run_panel.is_running || run_panel.has_open_contract,
+        isPaused: run_panel.is_paused,
+        onPause: run_panel.onPauseButtonClick,
+        onResume: run_panel.onResumeButtonClick,
+    });
 
     const disarm = React.useCallback((reason?: string) => {
         armedRef.current = false;
