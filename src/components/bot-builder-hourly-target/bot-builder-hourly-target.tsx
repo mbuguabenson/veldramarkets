@@ -55,6 +55,7 @@ const BotBuilderHourlyTarget = observer(() => {
     const [windowProfit, setWindowProfit] = React.useState(0);
     const [isPausedForWindow, setIsPausedForWindow] = React.useState(false);
     const [pauseReason, setPauseReason] = React.useState('');
+    const [wasStopped, setWasStopped] = React.useState(false);
 
     const clockWin = useRealClockWindow(settings.windowMinutes);
     const lastWindowKeyRef = React.useRef(clockWin.windowKey);
@@ -103,10 +104,16 @@ const BotBuilderHourlyTarget = observer(() => {
             pausedRef.current = false;
             setIsPausedForWindow(false);
             setPauseReason('');
+            setWasStopped(true);
         };
         globalObserver.register(RUN_SYNC_EVENTS.STOP_ALL, onStopAll);
         return () => globalObserver.unregister(RUN_SYNC_EVENTS.STOP_ALL, onStopAll);
     }, []);
+
+    // Clear STOPPED indicator as soon as the bot starts running again
+    React.useEffect(() => {
+        if (run_panel.is_running && wasStopped) setWasStopped(false);
+    }, [run_panel.is_running, wasStopped]);
 
     const resumeNow = React.useCallback(async () => {
         pausedRef.current = false;
@@ -214,20 +221,34 @@ const BotBuilderHourlyTarget = observer(() => {
     const hasTarget = settings.enabled && settings.target !== '' && Number.isFinite(targetNum) && targetNum > 0;
     const progressPct = hasTarget ? Math.min(100, Math.max(0, (windowProfit / targetNum) * 100)) : 0;
 
+    // Mirror Terminal status states: OFF, ON/ARMED, ACTIVE, WINDOW PAUSED, STOPPED
+    const statusInfo = isPausedForWindow
+        ? { key: 'paused', label: localize('WINDOW PAUSED') }
+        : !settings.enabled
+          ? { key: 'off', label: localize('OFF') }
+          : run_panel.is_running && !run_panel.is_paused
+            ? { key: 'active', label: localize('ACTIVE') }
+            : run_panel.is_paused
+              ? { key: 'paused', label: localize('PAUSED') }
+              : wasStopped
+                ? { key: 'stopped', label: localize('STOPPED') }
+                : { key: 'on', label: localize('ON · ARMED') };
+
     if (drag.isMinimized) {
         return (
             <aside
                 ref={drag.panelRef as React.RefObject<HTMLElement>}
                 style={drag.style}
-                className={classNames('bb-hourly-pill', {
-                    'is-on': settings.enabled,
-                    'is-paused': isPausedForWindow,
-                })}
+                className={classNames('bb-hourly-pill', `is-${statusInfo.key}`)}
                 {...drag.dragHandleProps}
             >
                 <span className='bb-drag-grip' aria-hidden='true'>⋮⋮</span>
+                <span className={classNames('bb-hourly-status-pill', `is-${statusInfo.key}`)}>
+                    <i className='bb-hourly-dot' />
+                    {statusInfo.label}
+                </span>
                 <span className='bb-hourly-pill__label'>
-                    {localize('Hourly')}: {showMoney(windowProfit, currency, true)}
+                    {showMoney(windowProfit, currency, true)}
                     {hasTarget ? ` / ${showMoney(targetNum, currency)}` : ''}
                 </span>
                 <button type='button' onClick={() => drag.setIsMinimized(false)} aria-label={localize('Expand')}>
@@ -244,12 +265,16 @@ const BotBuilderHourlyTarget = observer(() => {
         <aside
             ref={drag.panelRef as React.RefObject<HTMLElement>}
             style={drag.style}
-            className={classNames('bb-hourly-card', { 'is-on': settings.enabled })}
+            className={classNames('bb-hourly-card', `is-${statusInfo.key}`)}
         >
             <div className='bb-hourly-card__head' {...drag.dragHandleProps}>
                 <div className='bb-hourly-card__title'>
                     <span className='bb-drag-grip' aria-hidden='true'>⋮⋮</span>
                     <strong>{localize('Hourly Target')}</strong>
+                    <span className={classNames('bb-hourly-status-pill', `is-${statusInfo.key}`)}>
+                        <i className='bb-hourly-dot' />
+                        {statusInfo.label}
+                    </span>
                 </div>
                 <div className='bb-hourly-card__head-btns'>
                     <button type='button' onClick={() => drag.setIsMinimized(true)} aria-label={localize('Minimize')}>
@@ -264,18 +289,32 @@ const BotBuilderHourlyTarget = observer(() => {
             <div className='bb-hourly-card__body'>
                 <div className='bb-hourly-clock'>
                     <span>
-                        {clockWin.startLabel}–{clockWin.endLabel}
+                        {clockWin.nowLabel} · {clockWin.startLabel}–{clockWin.endLabel}
                     </span>
                     <strong>{formatCountdown(clockWin.remainingSec)}</strong>
                 </div>
 
-                <label className='bb-hourly-toggle'>
+                <label className='bb-hourly-switch'>
                     <input
                         type='checkbox'
                         checked={settings.enabled}
-                        onChange={e => setSettings(prev => ({ ...prev, enabled: e.target.checked }))}
+                        onChange={e => {
+                            const next = e.target.checked;
+                            if (!next) {
+                                pausedRef.current = false;
+                                setIsPausedForWindow(false);
+                                setPauseReason('');
+                            }
+                            setSettings(prev => ({ ...prev, enabled: next }));
+                        }}
                     />
-                    <span>{localize('Enable Hourly Target')}</span>
+                    <span className='bb-hourly-switch__track' />
+                    <span className='bb-hourly-switch__label'>
+                        {localize('Hourly Target')}:{' '}
+                        <b className={settings.enabled ? 'is-on' : 'is-off'}>
+                            {settings.enabled ? localize('ON') : localize('OFF')}
+                        </b>
+                    </span>
                 </label>
 
                 <div className='bb-hourly-grid'>
@@ -310,13 +349,14 @@ const BotBuilderHourlyTarget = observer(() => {
                     </label>
                 </div>
 
-                <label className='bb-hourly-toggle'>
+                <label className='bb-hourly-switch'>
                     <input
                         type='checkbox'
                         checked={settings.autoResume}
                         onChange={e => setSettings(prev => ({ ...prev, autoResume: e.target.checked }))}
                     />
-                    <span>{localize('Auto-resume next window')}</span>
+                    <span className='bb-hourly-switch__track' />
+                    <span className='bb-hourly-switch__label'>{localize('Auto-resume next window')}</span>
                 </label>
 
                 <div className='bb-hourly-meter'>
@@ -334,7 +374,14 @@ const BotBuilderHourlyTarget = observer(() => {
 
                 {isPausedForWindow && (
                     <div className='bb-hourly-paused'>
-                        <span>{pauseReason}</span>
+                        <div className='bb-hourly-paused__head'>
+                            <span className='bb-hourly-pause-badge'>{localize('WINDOW PAUSED')}</span>
+                            <span className='bb-hourly-pause-sub'>
+                                {localize('Next window at')} <strong>{clockWin.endLabel}:00</strong> (
+                                {formatCountdown(clockWin.remainingSec)})
+                            </span>
+                        </div>
+                        <span className='bb-hourly-paused__reason'>{pauseReason}</span>
                         <div className='bb-hourly-paused__actions'>
                             <button type='button' className='is-resume' onClick={resumeNow}>
                                 {localize('Resume Now')}
@@ -346,6 +393,7 @@ const BotBuilderHourlyTarget = observer(() => {
                                     pausedRef.current = false;
                                     setIsPausedForWindow(false);
                                     setPauseReason('');
+                                    setWasStopped(true);
                                     run_panel.stopBot();
                                 }}
                             >
