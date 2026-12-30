@@ -37,8 +37,8 @@ type TSymbolChannel = {
 };
 
 const MAX_BUFFER = 1000;
-const STALE_MS = 8500;
-const REQUEST_COOLDOWN_MS = 3500;
+const STALE_MS = 3500;
+const REQUEST_COOLDOWN_MS = 2000;
 const RELEASE_GRACE_MS = 12000;
 
 const getLastDigit = (price: number, pipSize: number): number => {
@@ -57,7 +57,8 @@ class LiveTickStreamManager {
         if (!this.msgSub) {
             this.msgSub = onApiMessage(({ data }) => {
                 if (!data || data.msg_type !== 'tick' || !data.tick) return;
-                const sym = data.tick.symbol;
+                const sym = data.tick.symbol || data.echo_req?.ticks;
+                if (!sym) return;
                 const ch = this.channels.get(sym);
                 if (!ch) return;
                 const quote = Number(data.tick.quote);
@@ -109,7 +110,7 @@ class LiveTickStreamManager {
                         this.reSubscribe(ch);
                     }
                 });
-            }, 4000);
+            }, 2500);
         }
     }
 
@@ -189,12 +190,13 @@ class LiveTickStreamManager {
             }
         } catch (err) {
             const code = err?.error?.code || '';
-            if (code !== 'AlreadySubscribed') {
-                // Try one-shot history refresh so UI stays fresh even if subscribe hits a limit
+            if (code === 'AlreadySubscribed') {
+                // Hydrate latest tick immediately without faking lastTickAt (so watchdog catches dead subs)
                 await this.fetchHistoryOnly(ch, Math.max(100, ch.digits.length || 100));
             } else {
-                // Mark as alive so we don't spam; global onApiMessage already receives ticks from existing sub
-                ch.lastTickAt = Date.now();
+                ch.subId = null;
+                ch.ownsSub = false;
+                await this.fetchHistoryOnly(ch, Math.max(100, ch.digits.length || 100));
             }
         }
     }
