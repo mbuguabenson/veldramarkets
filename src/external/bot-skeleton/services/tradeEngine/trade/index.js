@@ -46,22 +46,28 @@ const watchScope = ({ store, engine, stopScope, passScope, passFlag, allowImmedi
         return Promise.resolve(false);
     }
 
-    // Immediate zero-lag sync: if BEFORE_PURCHASE & proposals are already ready on this tick,
-    // don't sleep 1-3 extra ticks waiting for another NEW_TICK event (still block duplicates in Speed Mode).
+    // Resolve immediately AT MOST ONCE per tick epoch when BEFORE_PURCHASE & proposals are already ready.
+    // This eliminates the multi-tick startup delay WITHOUT causing a tight microtask loop
+    // inside `while (watch('before')) { ... }` when the strategy doesn't purchase on that tick.
     const speedMode = isSpeedModeEnabled();
     const alreadyBoughtThisTick =
         speedMode &&
         initial.newTick !== undefined &&
         engine?.lastPurchasedEpoch === initial.newTick &&
         engine?.lastPurchasedSymbol === engine?.symbol;
+    const alreadyEvaluatedThisTick =
+        initial.newTick !== undefined && engine?.lastWatchBeforeEpoch === initial.newTick;
 
     if (
         allowImmediateReady &&
         !engine?.isPaused &&
         initial.scope === passScope &&
         initial[passFlag] &&
-        !alreadyBoughtThisTick
+        initial.newTick !== undefined &&
+        !alreadyBoughtThisTick &&
+        !alreadyEvaluatedThisTick
     ) {
+        if (engine) engine.lastWatchBeforeEpoch = initial.newTick;
         return Promise.resolve(true);
     }
 
@@ -79,8 +85,8 @@ const watchScope = ({ store, engine, stopScope, passScope, passFlag, allowImmedi
             if (engine?.isPaused) return;
 
             const isNewTick = newState.newTick !== undefined && newState.newTick !== lastSeenTick;
-            if (!speedMode && !isNewTick) return;
-            if (isNewTick) lastSeenTick = newState.newTick;
+            if (!isNewTick) return;
+            lastSeenTick = newState.newTick;
 
             const duplicateSameTick =
                 allowImmediateReady &&
@@ -89,6 +95,9 @@ const watchScope = ({ store, engine, stopScope, passScope, passFlag, allowImmedi
                 engine?.lastPurchasedSymbol === engine?.symbol;
 
             if (newState.scope === passScope && newState[passFlag] && !duplicateSameTick) {
+                if (allowImmediateReady && engine) {
+                    engine.lastWatchBeforeEpoch = newState.newTick;
+                }
                 unsubscribe();
                 resolve(true);
             }
@@ -111,6 +120,7 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
         this.isPaused = false;
         this.lastPurchasedEpoch = null;
         this.lastPurchasedSymbol = null;
+        this.lastWatchBeforeEpoch = null;
         this.activeRecoveryContractType = null;
         this.recoveryLossStreak = 0;
         this.store = createStore(rootReducer, applyMiddleware(thunk));
