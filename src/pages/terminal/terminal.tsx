@@ -384,6 +384,14 @@ const Terminal = observer(({ handleTabChange }: TTerminalProps) => {
         smart_entry.enabled && smart_entry.mode !== 'off' ? config.symbol : '',
         Math.max(100, smart_entry.sampleWindow || 100)
     );
+    const live_digits_ref = React.useRef<number[]>([]);
+    const live_prices_ref = React.useRef<number[]>([]);
+    const smart_entry_ref = React.useRef<TSmartEntryConfig>(smart_entry);
+    const config_ref = React.useRef<TBotConfigValues>(config);
+    live_digits_ref.current = live_entry_stream.digits;
+    live_prices_ref.current = live_entry_stream.prices;
+    smart_entry_ref.current = smart_entry;
+    config_ref.current = config;
     const smart_entry_eval = React.useMemo(() => {
         if (!smart_entry.enabled || smart_entry.mode === 'off') return null;
         return evaluateSmartEntry(
@@ -685,16 +693,20 @@ const Terminal = observer(({ handleTabChange }: TTerminalProps) => {
                         }
                     },
                     shouldAllowTrade: () => {
-                        if (!smart_entry.enabled || smart_entry.mode === 'off') return { allow: true };
+                        const se = smart_entry_ref.current;
+                        if (!se.enabled || se.mode === 'off') return { allow: true };
+                        const digits = live_digits_ref.current;
+                        if (digits.length < 15) return { allow: true };
+                        const cfg = config_ref.current;
                         const check = shouldPauseForWeakSignal(
-                            live_entry_stream.digits,
-                            live_entry_stream.prices,
-                            smart_entry,
+                            digits,
+                            live_prices_ref.current,
+                            se,
                             {
-                                symbol: mkt.symbol,
-                                tradeType: config.tradeType,
-                                contractType: config.contractType,
-                                prediction: config.prediction,
+                                symbol: cfg.symbol || mkt.symbol,
+                                tradeType: cfg.tradeType,
+                                contractType: cfg.contractType,
+                                prediction: cfg.prediction,
                             }
                         );
                         return check.pause ? { allow: false, reason: check.reason } : { allow: true };

@@ -365,7 +365,7 @@ class TerminalDirectEngine {
             currency: this.config.currency || 'USD',
             duration: Math.max(1, Math.floor(Number(this.config.duration) || 1)),
             duration_unit: this.config.durationUnit || 't',
-            symbol: this.config.symbol,
+            underlying_symbol: this.config.symbol,
         };
 
         if (NEEDS_PREDICTION.has(ct) && this.config.prediction !== undefined) {
@@ -375,7 +375,7 @@ class TerminalDirectEngine {
         }
 
         const buyReq = {
-            buy: 1,
+            buy: '1',
             price: Number(Math.max(amount, amount * 1.05).toFixed(2)),
             parameters: params,
         };

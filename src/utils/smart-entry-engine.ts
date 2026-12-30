@@ -58,7 +58,7 @@ export const DEFAULT_SMART_ENTRY: TSmartEntryConfig = {
     eoOppConsecutive: 2,
     eoAllowAlternating: true,
     eoMaxBurstRuns: 5,
-    eoPauseOnOppAppear: true,
+    eoPauseOnOppAppear: false,
     rfDirection: 'CALL',
     rfMinConsecutive: 2,
     rfMaxOppLast5: 1,
@@ -463,23 +463,16 @@ export const shouldPauseForWeakSignal = (
     const digits = allDigits.slice(-sampleSize);
     if (digits.length < 7) return { pause: false, reason: '' };
 
-    // Over / Under: pause immediately if excluded digits exceed thresholds or 2 consecutive excluded appear
+    // Over / Under: pause ONLY on sustained excluded-digit weakening (never on 1–2 normal loss ticks)
     if (effective.mode === 'over_under_smart') {
         const pred = Math.max(0, Math.min(9, Math.floor(effective.ouPrediction)));
         const isUnder = effective.ouDirection === 'UNDER';
         const isExcluded = (d: number) => (isUnder ? d >= pred : d <= pred);
-        const last2 = digits.slice(-2);
         const last7 = digits.slice(-7);
         const last15 = digits.slice(-15);
         const ex7 = last7.filter(isExcluded).length;
         const ex15 = last15.filter(isExcluded).length;
-        if (last2.length === 2 && isExcluded(last2[0]) && isExcluded(last2[1])) {
-            return {
-                pause: true,
-                reason: `${effective.ouDirection} ${pred} weakened: 2 consecutive excluded digits (#${last2[0]}, #${last2[1]})`,
-            };
-        }
-        if (ex7 > effective.ouMaxExcludedLast7) {
+        if (last7.length >= 7 && ex7 > effective.ouMaxExcludedLast7) {
             return {
                 pause: true,
                 reason: `${effective.ouDirection} ${pred} weakened: ${ex7} excluded digits in last 7 (max ${effective.ouMaxExcludedLast7})`,
@@ -494,32 +487,25 @@ export const shouldPauseForWeakSignal = (
         return { pause: false, reason: '' };
     }
 
-    // Even / Odd: pause when opposite digits surge or appear while pause-on-opp is enabled
+    // Even / Odd: pause only on sustained regime flip (4+/5 opposite), not on normal 1–2 losses
     if (effective.mode === 'even_odd_smart') {
         const targetEven = effective.eoTarget === 'EVEN';
         const isOpp = (d: number) => (targetEven ? d % 2 !== 0 : d % 2 === 0);
         const oppLabel = targetEven ? 'ODD' : 'EVEN';
         const last5Opp = digits.slice(-5).filter(isOpp).length;
-        const last2 = digits.slice(-2);
         if (last5Opp >= 4) {
             return {
                 pause: true,
                 reason: `${effective.eoTarget} weakened: ${last5Opp}/5 recent digits are ${oppLabel}`,
             };
         }
-        if (effective.eoPauseOnOppAppear && last2.length === 2 && isOpp(last2[0]) && isOpp(last2[1])) {
-            return {
-                pause: true,
-                reason: `${effective.eoTarget} paused: 2 consecutive ${oppLabel} digits appeared`,
-            };
-        }
         return { pause: false, reason: '' };
     }
 
-    // Rise / Fall: pause when opposite price moves exceed threshold or 2 consecutive opposite ticks appear
+    // Rise / Fall: pause only when opposite moves exceed threshold over last 5 ticks
     if (effective.mode === 'rise_fall_smart') {
         const prices = Array.isArray(allPrices) ? allPrices.slice(-sampleSize) : [];
-        if (prices.length < 4) return { pause: false, reason: '' };
+        if (prices.length < 6) return { pause: false, reason: '' };
         const wantRise = effective.rfDirection === 'CALL';
         const deltas: number[] = [];
         for (let i = 1; i < prices.length; i++) {
@@ -527,17 +513,10 @@ export const shouldPauseForWeakSignal = (
             if (d !== 0) deltas.push(d);
         }
         const last5 = deltas.slice(-5);
-        const last2 = deltas.slice(-2);
         const isOppMove = (d: number) => (wantRise ? d < 0 : d > 0);
         const oppCount5 = last5.filter(isOppMove).length;
         const maxOpp5 = Math.max(0, Math.min(4, Math.floor(effective.rfMaxOppLast5 ?? 1)));
         const dirLabel = wantRise ? 'RISE' : 'FALL';
-        if (last2.length === 2 && isOppMove(last2[0]) && isOppMove(last2[1])) {
-            return {
-                pause: true,
-                reason: `${dirLabel} weakened: 2 consecutive opposite ticks`,
-            };
-        }
         if (last5.length >= 5 && oppCount5 > maxOpp5) {
             return {
                 pause: true,

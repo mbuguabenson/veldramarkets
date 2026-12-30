@@ -369,13 +369,16 @@ const StrategyBuilder = observer(({ handleTabChange }: TStrategyBuilderProps) =>
             setBurstDone(0);
 
             try {
-                if (run_panel.is_running || run_panel.has_open_contract) {
+                if (run_panel.is_running || run_panel.has_open_contract || run_panel.is_paused) {
+                    run_panel.onPauseButtonClick?.();
+                    api_base.is_stopping = false;
                     run_panel.stopBot();
-                    await waitForEngineIdle(5000);
+                    await waitForEngineIdle(2500);
                 }
                 if (!user_wants_running_ref.current) return false;
 
-                const res = await load({
+                api_base.is_stopping = false;
+                let res = await load({
                     block_string: xml,
                     file_name: params.name,
                     workspace,
@@ -385,8 +388,27 @@ const StrategyBuilder = observer(({ handleTabChange }: TStrategyBuilderProps) =>
                     showIncompatibleStrategyDialog: false,
                 });
                 if (res?.error) {
+                    await sleep(200);
+                    res = await load({
+                        block_string: xml,
+                        file_name: params.name,
+                        workspace,
+                        from: save_types.LOCAL,
+                        drop_event: null,
+                        strategy_id: null,
+                        showIncompatibleStrategyDialog: false,
+                    });
+                }
+                if (res?.error) {
                     setStatusNote(`Could not load "${params.name}"`);
+                    botNotification(localize('Could not import "{{name}}" — please try again.', { name: params.name }));
                     return false;
+                }
+                const engine = run_panel?.dbot?.interpreter?.bot?.tradeEngine;
+                if (engine) {
+                    engine.isPaused = false;
+                    engine.lastPurchasedEpoch = null;
+                    engine.lastPurchasedSymbol = null;
                 }
                 if (!isSpeedModeEnabled()) await sleep(120);
                 if (!user_wants_running_ref.current) return false;
@@ -810,7 +832,12 @@ const StrategyBuilder = observer(({ handleTabChange }: TStrategyBuilderProps) =>
             botNotification(localize('Strategy engine is still loading. Try again in a moment.'));
             return;
         }
-        const res = await load({
+        if (run_panel.is_running || run_panel.has_open_contract || run_panel.is_paused) {
+            run_panel.stopBot();
+            await waitForEngineIdle(2000);
+        }
+        api_base.is_stopping = false;
+        let res = await load({
             block_string: xml,
             file_name: params.name,
             workspace,
@@ -819,8 +846,22 @@ const StrategyBuilder = observer(({ handleTabChange }: TStrategyBuilderProps) =>
             strategy_id: null,
             showIncompatibleStrategyDialog: false,
         });
+        if (res?.error) {
+            await sleep(200);
+            res = await load({
+                block_string: xml,
+                file_name: params.name,
+                workspace,
+                from: save_types.LOCAL,
+                drop_event: null,
+                strategy_id: null,
+                showIncompatibleStrategyDialog: false,
+            });
+        }
         if (!res?.error) {
             handleTabChange?.(DBOT_TABS.BOT_BUILDER);
+        } else {
+            botNotification(localize('Could not import strategy to Bot Builder.'));
         }
     };
 
