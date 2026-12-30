@@ -3,6 +3,7 @@ import { observer } from 'mobx-react-lite';
 import { botNotification } from '@/components/bot-notification/bot-notification';
 import { BOT_BUILDER_DIGITS_TOGGLE_EVENT } from '@/components/bot-builder-digits-panel';
 import { BOT_BUILDER_ENTRY_TOGGLE_EVENT } from '@/components/bot-builder-entry-trigger/bot-builder-entry-trigger';
+import { BOT_BUILDER_HOURLY_TARGET_TOGGLE_EVENT } from '@/components/bot-builder-hourly-target/bot-builder-hourly-target';
 import { DBOT_TABS } from '@/constants/bot-contents';
 import { observer as globalObserver } from '@/external/bot-skeleton';
 import { useStore } from '@/hooks/useStore';
@@ -174,32 +175,31 @@ const WorkspaceGroup = observer(() => {
                 />
                 <div className='vertical-divider' />
                 <ToolbarIcon
-                    popover_message={localize('Zoom in')}
+                    popover_message={localize('Hourly Target')}
                     icon={
                         <span
+                            id='db-toolbar__hourly-target-button'
                             className='toolbar__icon'
-                            id='db-toolbar__zoom-in-button'
-                            data-testid='dt_toolbar_zoom_in_button'
-                            onClick={() => onZoomInOutClick(/* in */ true)}
+                            onClick={() => globalObserver.emit(BOT_BUILDER_HOURLY_TARGET_TOGGLE_EVENT)}
+                            data-testid='dt_toolbar_hourly_target_button'
                         >
-                            <LabelPairedMagnifyingGlassPlusMdRegularIcon />
+                            <svg
+                                viewBox='0 0 24 24'
+                                width='18'
+                                height='18'
+                                fill='none'
+                                stroke='currentColor'
+                                strokeWidth='2.1'
+                                strokeLinecap='round'
+                                strokeLinejoin='round'
+                                aria-hidden='true'
+                            >
+                                <circle cx='12' cy='12' r='9' />
+                                <polyline points='12 7 12 12 15.5 14' />
+                            </svg>
                         </span>
                     }
                 />
-                <ToolbarIcon
-                    popover_message={localize('Zoom out')}
-                    icon={
-                        <span
-                            className='toolbar__icon'
-                            id='db-toolbar__zoom-out'
-                            data-testid='dt_toolbar_zoom_out_button'
-                            onClick={() => onZoomInOutClick(/* in */ false)}
-                        >
-                            <LabelPairedMagnifyingGlassMinusMdRegularIcon />
-                        </span>
-                    }
-                />
-                <div className='vertical-divider' />
                 <ToolbarIcon
                     popover_message={localize('Digits Distribution (%)')}
                     icon={

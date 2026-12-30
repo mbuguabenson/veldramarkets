@@ -11,6 +11,7 @@ import { TBlocklyEvents } from 'Types';
 import LoadModal from '../../components/load-modal';
 import BotBuilderDigitsPanel from '../../components/bot-builder-digits-panel';
 import BotBuilderEntryTrigger from '../../components/bot-builder-entry-trigger/bot-builder-entry-trigger';
+import BotBuilderHourlyTarget from '../../components/bot-builder-hourly-target/bot-builder-hourly-target';
 import SaveModal from '../dashboard/bot-list/save-modal';
 import BotBuilderTourHandler from '../tutorials/dbot-tours/bot-builder-tour';
 import QuickStrategy1 from './quick-strategy';
@@ -128,6 +129,7 @@ const BotBuilder = observer(() => {
             {active_tab === 1 && <BotBuilderTourHandler is_mobile={!isDesktop} />}
             <BotBuilderDigitsPanel />
             <BotBuilderEntryTrigger />
+            <BotBuilderHourlyTarget />
             {/* removed this outside from toolbar becuase it needs to loaded seperately without dependency */}
             <LoadModal />
             <SaveModal />
