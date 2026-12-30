@@ -709,13 +709,6 @@ export const parseBotConfig = (xmlString: string): TParsedBotConfig => {
     }
 };
 
-export const isPositiveStake = (value: unknown): boolean => {
-    if (typeof value === 'number') return Number.isFinite(value) && value > 0;
-    if (typeof value !== 'string') return false;
-    const stake = value.trim();
-    return stake !== '' && Number.isFinite(Number(stake)) && Number(stake) > 0;
-};
-
 export const applyBotConfigToXml = (
     xmlString: string,
     values: Partial<TBotConfigValues>,
@@ -760,7 +753,7 @@ export const applyBotConfigToXml = (
                 const unitField = getDirectChildField(optionsBlock, 'DURATIONTYPE_LIST');
                 if (unitField) unitField.textContent = values.durationUnit;
             }
-            if (isPositiveStake(values.stake)) {
+            if (values.stake && Number.isFinite(Number(values.stake))) {
                 const amtVal = getDirectChildValue(optionsBlock, 'AMOUNT');
                 if (amtVal) {
                     const existing = Array.from(amtVal.children).find(c => c.tagName === 'block');
@@ -852,7 +845,7 @@ export const applyBotConfigToXml = (
             }
         }
 
-        if (isPositiveStake(values.stake)) {
+        if (values.stake && Number.isFinite(Number(values.stake))) {
             findVarSetterValues(doc, MATCHERS.stake, 'stake').forEach(el => setNumericInValue(doc, el, values.stake!));
         }
         if (values.takeProfit && Number.isFinite(Number(values.takeProfit))) {

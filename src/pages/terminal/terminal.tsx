@@ -45,7 +45,6 @@ import {
     downloadXmlFile,
     getAvailableMarkets,
     getVolatilityMarkets,
-    isPositiveStake,
     parseBotConfig,
     TBotConfigValues,
     TMarketOption,
@@ -222,9 +221,6 @@ const readPresets = (): TSavedPreset[] => {
 
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 
-const normalizeStakeInput = (value: unknown): string =>
-    typeof value === 'string' || typeof value === 'number' ? String(value) : '1';
-
 const Terminal = observer(({ handleTabChange }: TTerminalProps) => {
     const { run_panel, transactions, journal, summary_card, client, blockly_store, save_modal } = useStore();
     const is_online = useNavigatorOnline();
@@ -266,7 +262,6 @@ const Terminal = observer(({ handleTabChange }: TTerminalProps) => {
     const [presets, setPresets] = React.useState<TSavedPreset[]>(() => readPresets());
 
     // Manual + XML-synced config fields
-    const saved_config = saved_settings?.config || {};
     const [config, setConfig] = React.useState<TBotConfigValues>(() => ({
         symbol: 'R_100',
         tradeTypeCategory: 'digits',
@@ -279,8 +274,7 @@ const Terminal = observer(({ handleTabChange }: TTerminalProps) => {
         duration: '1',
         durationUnit: 't',
         prediction: '3',
-        ...saved_config,
-        stake: normalizeStakeInput(saved_config.stake),
+        ...(saved_settings?.config || {}),
     }));
 
     // Multi-Strategy Instant Builder State
@@ -664,9 +658,6 @@ const Terminal = observer(({ handleTabChange }: TTerminalProps) => {
             if (!workspace) {
                 return failRunStart(localize('Strategy engine is still loading. Try again in a moment.'));
             }
-            if (!xmlOverride && raw_xml && !isPositiveStake(config.stake)) {
-                return failRunStart(localize('Enter a stake greater than 0 before running this strategy.'));
-            }
             const mkt = marketOverride || current_market;
             const patched = xmlOverride || (raw_xml ? buildPatchedXml(mkt) : '');
             const runName = nameOverride || strategy_name || save_modal.bot_name || 'Strategy';
@@ -743,7 +734,6 @@ const Terminal = observer(({ handleTabChange }: TTerminalProps) => {
             blockly_store,
             buildPatchedXml,
             client.is_logged_in,
-            config.stake,
             cooldown_sec,
             current_market,
             failRunStart,
@@ -1337,10 +1327,7 @@ const Terminal = observer(({ handleTabChange }: TTerminalProps) => {
         setRawXml(preset.xml);
         setStrategyName(preset.name);
         setParsedMeta(parseBotConfig(preset.xml));
-        setConfig({
-            ...preset.config,
-            stake: normalizeStakeInput(preset.config?.stake),
-        });
+        setConfig(preset.config);
         setScanAllVols(preset.scanAllVolatilities);
         setAlternateMarkets(preset.alternateMarkets);
         setAlternateTrigger(preset.alternateTrigger);
@@ -2094,21 +2081,7 @@ const Terminal = observer(({ handleTabChange }: TTerminalProps) => {
                                 )}
                                 <label className='bot-terminal__field'>
                                     <span>{localize('Stake')} {parsed_meta?.detected.stake && <em>XML</em>}</span>
-                                    <input
-                                        type='number'
-                                        min='0.35'
-                                        step='0.01'
-                                        placeholder='1.00'
-                                        value={config.stake}
-                                        aria-invalid={!isPositiveStake(config.stake)}
-                                        aria-describedby={!isPositiveStake(config.stake) ? 'terminal-stake-error' : undefined}
-                                        onChange={e => setConfig(prev => ({ ...prev, stake: e.target.value }))}
-                                    />
-                                    {!isPositiveStake(config.stake) && (
-                                        <small id='terminal-stake-error' className='bot-terminal__stake-error'>
-                                            {localize('Stake must be greater than 0 to run a trade.')}
-                                        </small>
-                                    )}
+                                    <input type='number' min='0.35' step='0.01' placeholder='1.00' value={config.stake} onChange={e => setConfig(prev => ({ ...prev, stake: e.target.value }))} />
                                 </label>
                                 <label className='bot-terminal__field'>
                                     <span>{localize('Ticks / Duration')} {parsed_meta?.detected.duration && <em>XML</em>}</span>
