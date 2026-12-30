@@ -12,6 +12,7 @@ export type TTickStreamSnapshot = {
     pipSize: number;
     rise: number;
     fall: number;
+    tickSequence: number;
     isLoading: boolean;
     error: string;
     lastUpdatedAt: number;
@@ -26,6 +27,7 @@ type TSymbolChannel = {
     lastDigit: number | null;
     rise: number;
     fall: number;
+    tickSequence: number;
     isLoading: boolean;
     error: string;
     subId: string | null;
@@ -76,6 +78,7 @@ class LiveTickStreamManager {
                 const digit = getLastDigit(quote, ch.pipSize);
                 ch.prices = [...ch.prices.slice(-(MAX_BUFFER - 1)), quote];
                 ch.digits = [...ch.digits.slice(-(MAX_BUFFER - 1)), digit];
+                ch.tickSequence += 1;
                 ch.lastQuote = quote.toFixed(ch.pipSize);
                 ch.lastDigit = digit;
                 ch.lastTickAt = Date.now();
@@ -126,6 +129,7 @@ class LiveTickStreamManager {
                 lastDigit: null,
                 rise: 0,
                 fall: 0,
+                tickSequence: 0,
                 isLoading: true,
                 error: '',
                 subId: null,
@@ -150,6 +154,7 @@ class LiveTickStreamManager {
             pipSize: ch.pipSize,
             rise: ch.rise,
             fall: ch.fall,
+            tickSequence: ch.tickSequence,
             isLoading: ch.isLoading,
             error: ch.error,
             lastUpdatedAt: ch.lastTickAt,
@@ -347,6 +352,7 @@ export const useLiveTickStream = (symbol: string, sampleSize = 100): TTickStream
         pipSize: 2,
         rise: 0,
         fall: 0,
+        tickSequence: 0,
         isLoading: true,
         error: '',
         lastUpdatedAt: 0,

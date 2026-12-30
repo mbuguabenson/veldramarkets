@@ -385,8 +385,9 @@ const Terminal = observer(({ handleTabChange }: TTerminalProps) => {
             tradeType: config.tradeType,
             contractType: config.contractType,
             prediction: config.prediction,
+            tickId: live_entry_stream.tickSequence,
         });
-    }, [live_entry_stream.digits, live_entry_stream.lastUpdatedAt, smart_entry, config.symbol, config.tradeType, config.contractType, config.prediction]);
+    }, [live_entry_stream.digits, live_entry_stream.lastUpdatedAt, live_entry_stream.tickSequence, smart_entry, config.symbol, config.tradeType, config.contractType, config.prediction]);
 
     // Persist instant strategies automatically
     React.useEffect(() => {
@@ -623,16 +624,39 @@ const Terminal = observer(({ handleTabChange }: TTerminalProps) => {
         return false;
     };
 
+    const failRunStart = React.useCallback(
+        (reason: string) => {
+            user_wants_running_ref.current = false;
+            setIsAutoArmed(false);
+            setInstQueueMode(false);
+            inst_queue_ref.current = false;
+            setActiveInstId(null);
+            active_inst_ref.current = null;
+            inst_burst_count_ref.current = 0;
+            setInstBurstDone(0);
+            setWaitingEntry(false);
+            waiting_entry_ref.current = false;
+            setRunSyncStatus({ active: false, source: null, label: '' });
+            setGuardNotice(reason);
+            botNotification(reason);
+            logTerm(reason, 'err');
+            return false;
+        },
+        [logTerm]
+    );
+
     const loadAndRun = React.useCallback(
         async (marketOverride?: TMarketOption, reason = '', xmlOverride?: string, nameOverride?: string) => {
             if (!client.is_logged_in) {
                 run_panel.showLoginDialog();
                 return false;
             }
+            if (blockly_store.is_loading) {
+                return failRunStart(localize('Terminal is still loading. Wait for it to finish, then try again.'));
+            }
             const workspace = window.Blockly?.derivWorkspace;
             if (!workspace) {
-                botNotification(localize('Strategy engine is still loading. Try again in a moment.'));
-                return false;
+                return failRunStart(localize('Strategy engine is still loading. Try again in a moment.'));
             }
             const mkt = marketOverride || current_market;
             const patched = xmlOverride || (raw_xml ? buildPatchedXml(mkt) : '');
@@ -640,10 +664,18 @@ const Terminal = observer(({ handleTabChange }: TTerminalProps) => {
 
             switching_ref.current = true;
             setIsSwitching(true);
+            let loading_strategy = false;
             try {
                 if (run_panel.is_running || run_panel.has_open_contract) {
-                    run_panel.onStopButtonClick();
-                    await waitForEngineIdle(5000);
+                    run_panel.stopBot();
+                }
+                if (api_base.is_stopping || run_panel.is_running || run_panel.has_open_contract) {
+                    const becameIdle = await waitForEngineIdle(5000);
+                    if (!becameIdle) {
+                        return failRunStart(
+                            localize('The previous bot is still stopping. Wait for it to finish, then try again.')
+                        );
+                    }
                 }
 
                 const cooldownMs = Math.max(0, Number(cooldown_sec) || 0) * 1000;
@@ -651,6 +683,7 @@ const Terminal = observer(({ handleTabChange }: TTerminalProps) => {
                 if (!user_wants_running_ref.current) return false;
 
                 if (patched) {
+                    loading_strategy = true;
                     const res = await load({
                         block_string: patched,
                         file_name: runName,
@@ -661,29 +694,55 @@ const Terminal = observer(({ handleTabChange }: TTerminalProps) => {
                         showIncompatibleStrategyDialog: false,
                     });
                     if (res?.error) {
-                        logTerm(`Failed to load strategy on ${mkt.display_name}.`, 'err');
-                        return false;
+                        return failRunStart(
+                            localize('Failed to load strategy on {{market}}.', { market: mkt.display_name })
+                        );
                     }
+                    loading_strategy = false;
                     await sleep(250);
                 }
 
                 if (!user_wants_running_ref.current) return false;
+                if (api_base.is_stopping || run_panel.is_running || run_panel.has_open_contract) {
+                    const becameIdle = await waitForEngineIdle(5000);
+                    if (!becameIdle) {
+                        return failRunStart(
+                            localize('The bot engine did not become ready. Wait for it to finish, then try again.')
+                        );
+                    }
+                }
 
                 logTerm(`${reason ? `${reason} → ` : ''}Running "${runName}" on ${mkt.display_name} [${mkt.symbol}]`, 'ok');
                 setWaitingEntry(false);
                 waiting_entry_ref.current = false;
                 setRunSyncStatus({ active: true, source: 'terminal', label: `${runName} · ${mkt.symbol}` });
                 await run_panel.onRunButtonClick();
+                if (!run_panel.is_running) {
+                    return failRunStart(localize('The bot did not start. Check the strategy and try again.'));
+                }
                 return true;
             } catch (err) {
-                logTerm(`Run error: ${err instanceof Error ? err.message : String(err)}`, 'err');
-                return false;
+                const detail = err instanceof Error ? err.message : String(err);
+                return failRunStart(localize('Run failed: {{error}}', { error: detail }));
             } finally {
+                if (loading_strategy && blockly_store.is_loading) blockly_store.setLoading(false);
                 switching_ref.current = false;
                 setIsSwitching(false);
             }
         },
-        [buildPatchedXml, client.is_logged_in, cooldown_sec, current_market, logTerm, raw_xml, run_panel, save_modal.bot_name, strategy_name]
+        [
+            blockly_store,
+            buildPatchedXml,
+            client.is_logged_in,
+            cooldown_sec,
+            current_market,
+            failRunStart,
+            logTerm,
+            raw_xml,
+            run_panel,
+            save_modal.bot_name,
+            strategy_name,
+        ]
     );
 
     const stopSafely = React.useCallback(

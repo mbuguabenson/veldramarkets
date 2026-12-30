@@ -156,94 +156,95 @@ export const load = async ({
     const { setOpenButtonDisabled, setLoadedLocalFile } = load_modal;
 
     setLoading(true);
-    // Delay execution to allow fully previewing previous strategy if users quickly switch between strategies.
-    await delayExecution(100);
-    const showInvalidStrategyError = () => {
-        setLoadedLocalFile(null);
-        botNotification(notification_message().invalid_xml);
-        setLoading(false);
-        const error_message = localize('XML file contains unsupported elements. Please check or modify file.');
-        globalObserver.emit('ui.log.error', error_message);
-        return {
-            error: error_message,
+    try {
+        // Delay execution to allow fully previewing previous strategy if users quickly switch between strategies.
+        await delayExecution(100);
+        const showInvalidStrategyError = () => {
+            setLoadedLocalFile(null);
+            botNotification(notification_message().invalid_xml);
+            const error_message = localize('XML file contains unsupported elements. Please check or modify file.');
+            globalObserver.emit('ui.log.error', error_message);
+            return {
+                error: error_message,
+            };
         };
-    };
 
-    // Check if XML can be parsed correctly.
-    try {
-        const xmlDoc = new DOMParser().parseFromString(block_string, 'application/xml');
-        if (xmlDoc.getElementsByTagName('parsererror').length) {
+        // Check if XML can be parsed correctly.
+        try {
+            const xmlDoc = new DOMParser().parseFromString(block_string, 'application/xml');
+            if (xmlDoc.getElementsByTagName('parsererror').length) {
+                return showInvalidStrategyError();
+            } else {
+                show_snackbar && botNotification(notification_message().BOT_IMPORT);
+            }
+        } catch (e) {
             return showInvalidStrategyError();
-        } else {
-            show_snackbar && botNotification(notification_message().BOT_IMPORT);
-        }
-    } catch (e) {
-        return showInvalidStrategyError();
-    }
-
-    let xml;
-    // Check if XML can be parsed into a strategy.
-    try {
-        xml = window.Blockly.utils.xml.textToDom(block_string);
-    } catch (e) {
-        return showInvalidStrategyError();
-    }
-    const blockConversion = new BlockConversion();
-    xml = blockConversion.convertStrategy(xml, showIncompatibleStrategyDialog);
-    const blockly_xml = xml.querySelectorAll('block');
-
-    // Check if there are any blocks in this strategy.
-    if (!blockly_xml.length) {
-        return showInvalidStrategyError();
-    }
-
-    // Check if all block types in XML are allowed.
-    const has_invalid_blocks = Array.from(blockly_xml).some(block => {
-        const block_type = block.getAttribute('type');
-        return !Object.keys(window.Blockly.Blocks).includes(block_type);
-    });
-    if (has_invalid_blocks) {
-        return showInvalidStrategyError();
-    }
-
-    try {
-        const is_collection = xml.hasAttribute('collection') && xml.getAttribute('collection') === 'true';
-        const event_group = is_collection ? `load_collection${Date.now()}` : `dbot-load${Date.now()}`;
-        window.Blockly.Events.setGroup(event_group);
-        removeLimitedBlocks(
-            workspace,
-            Array.from(blockly_xml).map(xml_block => xml_block.getAttribute('type'))
-        );
-        updateXmlValues({ strategy_id, convertedDom: xml, file_name, from });
-        if (is_collection) {
-            loadBlocks(xml, drop_event, event_group, workspace);
-        } else {
-            await loadWorkspace(xml, event_group, workspace);
-
-            const is_main_workspace = workspace === window.Blockly.derivWorkspace;
-            if (is_main_workspace) {
-                const { save_modal } = DBotStore.instance;
-
-                save_modal.updateBotName(file_name);
-                workspace.clearUndo();
-                workspace.current_strategy_id = strategy_id || window.Blockly.utils.idGenerator.genUid();
-                await saveWorkspaceToRecent(xml, from);
-            }
         }
 
-        // Set user disabled state on all disabled blocks. This ensures we don't change the disabled
-        // state through code, which was implemented for user experience.
-        workspace.getAllBlocks().forEach(block => {
-            if (block.disabled) {
-                block.is_user_disabled_state = true;
-            }
+        let xml;
+        // Check if XML can be parsed into a strategy.
+        try {
+            xml = window.Blockly.utils.xml.textToDom(block_string);
+        } catch (e) {
+            return showInvalidStrategyError();
+        }
+        const blockConversion = new BlockConversion();
+        xml = blockConversion.convertStrategy(xml, showIncompatibleStrategyDialog);
+        const blockly_xml = xml.querySelectorAll('block');
+
+        // Check if there are any blocks in this strategy.
+        if (!blockly_xml.length) {
+            return showInvalidStrategyError();
+        }
+
+        // Check if all block types in XML are allowed.
+        const has_invalid_blocks = Array.from(blockly_xml).some(block => {
+            const block_type = block.getAttribute('type');
+            return !Object.keys(window.Blockly.Blocks).includes(block_type);
         });
-        if (workspace === window.Blockly.derivWorkspace) {
-            globalObserver.emit('ui.log.success', { log_type: LogTypes.LOAD_BLOCK });
+        if (has_invalid_blocks) {
+            return showInvalidStrategyError();
         }
-    } catch (e) {
-        console.error(e); // eslint-disable-line
-        return showInvalidStrategyError();
+
+        try {
+            const is_collection = xml.hasAttribute('collection') && xml.getAttribute('collection') === 'true';
+            const event_group = is_collection ? `load_collection${Date.now()}` : `dbot-load${Date.now()}`;
+            window.Blockly.Events.setGroup(event_group);
+            removeLimitedBlocks(
+                workspace,
+                Array.from(blockly_xml).map(xml_block => xml_block.getAttribute('type'))
+            );
+            updateXmlValues({ strategy_id, convertedDom: xml, file_name, from });
+            if (is_collection) {
+                loadBlocks(xml, drop_event, event_group, workspace);
+            } else {
+                await loadWorkspace(xml, event_group, workspace);
+
+                const is_main_workspace = workspace === window.Blockly.derivWorkspace;
+                if (is_main_workspace) {
+                    const { save_modal } = DBotStore.instance;
+
+                    save_modal.updateBotName(file_name);
+                    workspace.clearUndo();
+                    workspace.current_strategy_id = strategy_id || window.Blockly.utils.idGenerator.genUid();
+                    await saveWorkspaceToRecent(xml, from);
+                }
+            }
+
+            // Set user disabled state on all disabled blocks. This ensures we don't change the disabled
+            // state through code, which was implemented for user experience.
+            workspace.getAllBlocks().forEach(block => {
+                if (block.disabled) {
+                    block.is_user_disabled_state = true;
+                }
+            });
+            if (workspace === window.Blockly.derivWorkspace) {
+                globalObserver.emit('ui.log.success', { log_type: LogTypes.LOAD_BLOCK });
+            }
+        } catch (e) {
+            console.error(e); // eslint-disable-line
+            return showInvalidStrategyError();
+        }
     } finally {
         setLoading(false);
         setOpenButtonDisabled(false);

@@ -116,6 +116,7 @@ export type TTradeContext = {
     contractType?: string;
     prediction?: string | number;
     burstRuns?: number;
+    tickId?: number | string;
 };
 
 export const syncSmartEntryWithTrade = (
@@ -162,7 +163,10 @@ export const evaluateSmartEntry = (
     const digits = allDigits.slice(-sampleSize);
     const { counts, pcts, rankDigitMap } = rankDigits(digits);
     const lastDigit = digits.length > 0 ? digits[digits.length - 1] : null;
-    const tickSig = `${allDigits.length}:${lastDigit}`;
+    const tickSig =
+        tradeContext?.tickId !== undefined
+            ? `${tradeContext.symbol || ''}:${tradeContext.tickId}`
+            : `${allDigits.length}:${lastDigit}`;
     const isNewTick = tracker ? tracker.lastTickSignature !== tickSig : true;
     if (tracker) tracker.lastTickSignature = tickSig;
 

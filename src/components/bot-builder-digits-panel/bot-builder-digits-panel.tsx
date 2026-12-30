@@ -578,7 +578,7 @@ const BotBuilderDigitsPanel = observer(() => {
         if (!guidanceEnabled) return null;
         return evaluateStrategyOnlyGuidance(
             displayMode,
-            { ...wsTrade, symbol: activeSymbol },
+            { ...wsTrade, symbol: activeSymbol, tickId: stream.tickSequence },
             stream.digits,
             stream.prices,
             barrier,
@@ -595,6 +595,7 @@ const BotBuilderDigitsPanel = observer(() => {
         stream.digits,
         stream.prices,
         stream.lastUpdatedAt,
+        stream.tickSequence,
         barrier,
         entryCfg,
         pcts,

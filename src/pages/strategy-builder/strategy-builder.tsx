@@ -338,38 +338,58 @@ const StrategyBuilder = observer(({ handleTabChange }: TStrategyBuilderProps) =>
         return false;
     };
 
+    const failLaunch = React.useCallback((message: string) => {
+        user_wants_running_ref.current = false;
+        setIsAutoArmed(false);
+        setQueueMode(false);
+        queue_mode_ref.current = false;
+        setActiveId(null);
+        active_id_ref.current = null;
+        setWaitingEntryId(null);
+        waiting_entry_ref.current = null;
+        setRunSyncStatus({ active: false, source: null, label: '' });
+        setStatusNote(message);
+        botNotification(message);
+    }, []);
+
     const launchCard = React.useCallback(
         async (card: TInstantStrategyCard, reason = 'Launch') => {
             if (!client.is_logged_in) {
                 run_panel.showLoginDialog();
+                failLaunch('Log in before running a strategy.');
                 return false;
             }
             const workspace = window.Blockly?.derivWorkspace;
             if (!workspace) {
-                botNotification(localize('Strategy engine is still loading. Try again in a moment.'));
+                failLaunch(localize('Strategy engine is still loading. Try again in a moment.'));
                 return false;
             }
-            let effectiveCard = card;
-            if (card.autoSwitchMarket) {
-                const best = await scanBestForCard(card, true);
-                if (best) {
-                    effectiveCard = { ...card, symbol: best.market.symbol };
-                }
-            }
-            const params = buildParams(effectiveCard);
-            const xml = generateInstantStrategyXml(params);
 
             switching_ref.current = true;
             setIsSwitching(true);
-            setActiveId(card.id);
-            active_id_ref.current = card.id;
-            burst_count_ref.current = 0;
-            setBurstDone(0);
 
             try {
+                let effectiveCard = card;
+                if (card.autoSwitchMarket) {
+                    const best = await scanBestForCard(card, true);
+                    if (best) {
+                        effectiveCard = { ...card, symbol: best.market.symbol };
+                    }
+                }
+                if (!user_wants_running_ref.current) return false;
+                const params = buildParams(effectiveCard);
+                const xml = generateInstantStrategyXml(params);
+
+                setActiveId(card.id);
+                active_id_ref.current = card.id;
+                burst_count_ref.current = 0;
+                setBurstDone(0);
+
                 if (run_panel.is_running || run_panel.has_open_contract) {
                     run_panel.stopBot();
-                    await waitForEngineIdle(5000);
+                    if (!(await waitForEngineIdle(5000))) {
+                        throw new Error('The previous bot did not stop in time.');
+                    }
                 }
                 if (!user_wants_running_ref.current) return false;
 
@@ -383,8 +403,8 @@ const StrategyBuilder = observer(({ handleTabChange }: TStrategyBuilderProps) =>
                     showIncompatibleStrategyDialog: false,
                 });
                 if (res?.error) {
-                    setStatusNote(`Could not load "${params.name}"`);
-                    return false;
+                    const detail = res.error?.message || res.error;
+                    throw new Error(`Could not load "${params.name}": ${String(detail)}`);
                 }
                 await sleep(250);
                 if (!user_wants_running_ref.current) return false;
@@ -394,12 +414,16 @@ const StrategyBuilder = observer(({ handleTabChange }: TStrategyBuilderProps) =>
                 setRunSyncStatus({ active: true, source: 'strategy_builder', label: `${params.name} · ${params.market.symbol}` });
                 await run_panel.onRunButtonClick();
                 return true;
+            } catch (error) {
+                const detail = error instanceof Error ? error.message : String(error);
+                failLaunch(`Strategy launch failed: ${detail}`);
+                return false;
             } finally {
                 switching_ref.current = false;
                 setIsSwitching(false);
             }
         },
-        [buildParams, client.is_logged_in, run_panel]
+        [buildParams, client.is_logged_in, failLaunch, run_panel, scanBestForCard]
     );
 
     const stopAll = React.useCallback(
@@ -806,17 +830,25 @@ const StrategyBuilder = observer(({ handleTabChange }: TStrategyBuilderProps) =>
             botNotification(localize('Strategy engine is still loading. Try again in a moment.'));
             return;
         }
-        const res = await load({
-            block_string: xml,
-            file_name: params.name,
-            workspace,
-            from: save_types.LOCAL,
-            drop_event: null,
-            strategy_id: null,
-            showIncompatibleStrategyDialog: false,
-        });
-        if (!res?.error) {
+        try {
+            const res = await load({
+                block_string: xml,
+                file_name: params.name,
+                workspace,
+                from: save_types.LOCAL,
+                drop_event: null,
+                strategy_id: null,
+                showIncompatibleStrategyDialog: false,
+            });
+            if (res?.error) {
+                const detail = res.error?.message || res.error;
+                throw new Error(String(detail));
+            }
             handleTabChange?.(DBOT_TABS.BOT_BUILDER);
+        } catch (error) {
+            const detail = error instanceof Error ? error.message : String(error);
+            console.error('Could not load Strategy Builder card into Bot Builder:', error);
+            botNotification(`Could not load "${params.name}" into Bot Builder: ${detail}`);
         }
     };
 
@@ -855,8 +887,9 @@ const StrategyBuilder = observer(({ handleTabChange }: TStrategyBuilderProps) =>
             tradeType: barsCard.tradeType,
             contractType: barsCard.contractType,
             prediction: barsCard.prediction,
+            tickId: activeStream.tickSequence,
         });
-    }, [activeStream.digits, activeStream.lastUpdatedAt, barsCard?.smartEntry, barsCard?.symbol, barsCard?.tradeType, barsCard?.contractType, barsCard?.prediction]);
+    }, [activeStream.digits, activeStream.lastUpdatedAt, activeStream.tickSequence, barsCard?.smartEntry, barsCard?.symbol, barsCard?.tradeType, barsCard?.contractType, barsCard?.prediction]);
 
     // Auto-launch when waiting card's Smart Entry Trigger OR Entry Logic Bar/% clauses become READY
     React.useEffect(() => {
@@ -979,7 +1012,7 @@ const StrategyBuilder = observer(({ handleTabChange }: TStrategyBuilderProps) =>
                             {localize('Stop All')}
                         </button>
                     )}
-                    <button type='button' className='sb-btn sb-btn--glass' onClick={addStrategy}>
+                    <button type='button' className='sb-btn sb-btn--add' onClick={addStrategy}>
                         + {localize('New Strategy')}
                     </button>
                     <label className='sb-switch'>

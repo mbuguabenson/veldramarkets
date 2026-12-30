@@ -161,8 +161,11 @@ const BotBuilderEntryTrigger = observer(() => {
 
     const evaluation = React.useMemo(() => {
         if (!entryCfg.enabled || entryCfg.mode === 'off') return null;
-        return evaluateSmartEntry(stream.digits, entryCfg, trackerRef.current, wsTrade);
-    }, [stream.digits, stream.lastUpdatedAt, entryCfg, wsTrade]);
+        return evaluateSmartEntry(stream.digits, entryCfg, trackerRef.current, {
+            ...wsTrade,
+            tickId: stream.tickSequence,
+        });
+    }, [stream.digits, stream.lastUpdatedAt, stream.tickSequence, entryCfg, wsTrade]);
 
     const disarm = React.useCallback((reason?: string) => {
         armedRef.current = false;
