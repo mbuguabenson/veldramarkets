@@ -58,13 +58,21 @@ export default Engine =>
         }
 
         getLastTick(raw, toString = false) {
+            if (!this.symbol) {
+                return Promise.resolve(raw ? null : 0);
+            }
             return new Promise((resolve, reject) =>
                 this.$scope.ticksService
                     .request({ symbol: this.symbol })
                     .then(ticks => {
                         try {
-                            let last_tick = raw ? getLast(ticks) : getLast(ticks).quote;
-                            if (!raw && toString) {
+                            const last = getLast(ticks);
+                            if (!last) {
+                                resolve(raw ? null : 0);
+                                return;
+                            }
+                            let last_tick = raw ? last : last.quote;
+                            if (!raw && toString && last_tick !== undefined) {
                                 last_tick = last_tick.toFixed(this.getPipSize());
                             }
                             resolve(last_tick);
