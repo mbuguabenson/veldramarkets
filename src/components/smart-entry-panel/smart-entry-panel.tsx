@@ -28,6 +28,7 @@ const MODE_OPTIONS: { value: TSmartEntryMode; label: string }[] = [
     { value: 'differ_wait_rank', label: 'Differs Entry 2 (Wait for ranked digit → differ)' },
     { value: 'over_under_smart', label: 'Over / Under Smart (Top digit + excl filter)' },
     { value: 'even_odd_smart', label: 'Even / Odd Smart (Last 15 + reversal / E-O)' },
+    { value: 'rise_fall_smart', label: 'Rise / Fall Smart (Momentum streak + reversal guard)' },
 ];
 
 const RANK_KEYS: TDigitRank[] = ['most', 'second', 'third', 'second_least', 'least'];
@@ -49,6 +50,8 @@ const SmartEntryPanel = ({
             if (partial.ouDirection === 'UNDER') tradePatch.contractType = 'DIGITUNDER';
             if (partial.eoTarget === 'EVEN') tradePatch.contractType = 'DIGITEVEN';
             if (partial.eoTarget === 'ODD') tradePatch.contractType = 'DIGITODD';
+            if (partial.rfDirection === 'CALL') tradePatch.contractType = 'CALL';
+            if (partial.rfDirection === 'PUT') tradePatch.contractType = 'PUT';
             if (typeof partial.ouPrediction === 'number') tradePatch.prediction = String(partial.ouPrediction);
             if (tradePatch.contractType || tradePatch.prediction !== undefined) {
                 onSyncTradePatch(tradePatch);
@@ -339,6 +342,46 @@ const SmartEntryPanel = ({
                                     onChange={e => patch({ eoPauseOnOppAppear: e.target.checked })}
                                 />
                                 <span>{localize('Pause if opp appears')}</span>
+                            </label>
+                        </div>
+                    )}
+
+                    {/* RISE / FALL SMART */}
+                    {value.mode === 'rise_fall_smart' && (
+                        <div className='se-panel__grid'>
+                            <label className='se-panel__field'>
+                                <span>{localize('Direction')}</span>
+                                <select
+                                    value={value.rfDirection}
+                                    onChange={e => patch({ rfDirection: e.target.value as 'CALL' | 'PUT' })}
+                                >
+                                    <option value='CALL'>RISE (CALL)</option>
+                                    <option value='PUT'>FALL (PUT)</option>
+                                </select>
+                            </label>
+                            <label className='se-panel__field'>
+                                <span>{localize('Min Streak')}</span>
+                                <input
+                                    type='number'
+                                    min='1'
+                                    max='6'
+                                    value={value.rfMinConsecutive}
+                                    onChange={e =>
+                                        patch({ rfMinConsecutive: Math.max(1, Math.min(6, Number(e.target.value) || 2)) })
+                                    }
+                                />
+                            </label>
+                            <label className='se-panel__field'>
+                                <span>{localize('Max Opp / Last 5')}</span>
+                                <input
+                                    type='number'
+                                    min='0'
+                                    max='4'
+                                    value={value.rfMaxOppLast5}
+                                    onChange={e =>
+                                        patch({ rfMaxOppLast5: Math.max(0, Math.min(4, Number(e.target.value) || 0)) })
+                                    }
+                                />
                             </label>
                         </div>
                     )}

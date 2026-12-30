@@ -17,10 +17,13 @@ import {
     loadSmartEntryConfig,
     saveSmartEntryConfig,
     shouldPauseEvenOddBurst,
+    shouldPauseForWeakSignal,
     SMART_ENTRY_STORAGE_KEYS,
     syncSmartEntryWithTrade,
     TSmartEntryConfig,
 } from '@/utils/smart-entry-engine';
+import { isSpeedModeEnabled } from '@/utils/speed-mode';
+import { terminalDirectEngine } from '@/utils/terminal-direct-engine';
 import { formatDisplayMoney, useDisplayCurrency } from '@/utils/usd-kes-rate';
 import { contract_stages } from '@/constants/contract-stage';
 import { run_panel as run_panel_tabs } from '@/constants/run-panel';
@@ -316,6 +319,9 @@ const Terminal = observer(({ handleTabChange }: TTerminalProps) => {
     const [always_run, setAlwaysRun] = React.useState(
         typeof saved_settings?.always_run === 'boolean' ? saved_settings.always_run : true
     );
+    const [direct_cmd_mode, setDirectCmdMode] = React.useState(
+        typeof saved_settings?.direct_cmd_mode === 'boolean' ? saved_settings.direct_cmd_mode : true
+    );
 
     // Timed target window state
     const [window_remaining_sec, setWindowRemainingSec] = React.useState(0);
@@ -380,13 +386,28 @@ const Terminal = observer(({ handleTabChange }: TTerminalProps) => {
     );
     const smart_entry_eval = React.useMemo(() => {
         if (!smart_entry.enabled || smart_entry.mode === 'off') return null;
-        return evaluateSmartEntry(live_entry_stream.digits, smart_entry, entry_tracker_ref.current, {
-            symbol: config.symbol,
-            tradeType: config.tradeType,
-            contractType: config.contractType,
-            prediction: config.prediction,
-        });
-    }, [live_entry_stream.digits, live_entry_stream.lastUpdatedAt, smart_entry, config.symbol, config.tradeType, config.contractType, config.prediction]);
+        return evaluateSmartEntry(
+            live_entry_stream.digits,
+            smart_entry,
+            entry_tracker_ref.current,
+            {
+                symbol: config.symbol,
+                tradeType: config.tradeType,
+                contractType: config.contractType,
+                prediction: config.prediction,
+            },
+            live_entry_stream.prices
+        );
+    }, [
+        live_entry_stream.digits,
+        live_entry_stream.prices,
+        live_entry_stream.lastUpdatedAt,
+        smart_entry,
+        config.symbol,
+        config.tradeType,
+        config.contractType,
+        config.prediction,
+    ]);
 
     // Persist instant strategies automatically
     React.useEffect(() => {
@@ -420,6 +441,7 @@ const Terminal = observer(({ handleTabChange }: TTerminalProps) => {
                     max_loss_streak,
                     cooldown_sec,
                     always_run,
+                    direct_cmd_mode,
                 };
                 localStorage.setItem(TERMINAL_SETTINGS_KEY, JSON.stringify(payload));
             } catch {
@@ -446,6 +468,7 @@ const Terminal = observer(({ handleTabChange }: TTerminalProps) => {
         max_loss_streak,
         cooldown_sec,
         always_run,
+        direct_cmd_mode,
     ]);
 
     const logTerm = React.useCallback((text: string, tone: 'info' | 'ok' | 'warn' | 'err' = 'info') => {
@@ -500,8 +523,8 @@ const Terminal = observer(({ handleTabChange }: TTerminalProps) => {
     const selected_tt_item =
         TRADE_TYPE_CATALOG.find(item => item.tradeType === config.tradeType) || TRADE_TYPE_CATALOG[0];
 
-    const is_running = run_panel.is_running;
-    const is_busy = is_running || run_panel.has_open_contract || is_switching;
+    const is_running = run_panel.is_running || terminalDirectEngine.isRunning();
+    const is_busy = is_running || run_panel.has_open_contract || terminalDirectEngine.hasOpenContract() || is_switching;
     const currency = client.currency || 'USD';
     const stats = transactions.statistics;
     const total_profit = Number(stats.total_profit) || 0;
@@ -629,12 +652,63 @@ const Terminal = observer(({ handleTabChange }: TTerminalProps) => {
                 run_panel.showLoginDialog();
                 return false;
             }
+            const mkt = marketOverride || current_market;
+
+            // Headless Direct CMD Execution: bypass Blockly XML & JSInterpreter completely for zero lag!
+            if (direct_cmd_mode && !xmlOverride) {
+                if (run_panel.is_running || run_panel.has_open_contract) {
+                    run_panel.stopBot();
+                }
+                setWaitingEntry(false);
+                waiting_entry_ref.current = false;
+                setRunSyncStatus({ active: true, source: 'terminal', label: `CMD · ${mkt.symbol}` });
+                terminalDirectEngine.start({
+                    symbol: mkt.symbol,
+                    contractType: config.contractType || 'DIGITEVEN',
+                    stake: Math.max(0.35, Number(config.stake) || 1),
+                    currency: client.currency || 'USD',
+                    duration: Math.max(1, Number(config.duration) || 1),
+                    durationUnit: config.durationUnit || 't',
+                    prediction: config.prediction !== '' ? Number(config.prediction) : undefined,
+                    barrier: config.barrier,
+                    martingale: Number(config.martingale) || undefined,
+                    takeProfit: Number(config.takeProfit) || undefined,
+                    stopLoss: Number(config.stopLoss) || undefined,
+                    onLog: logTerm,
+                    onStatusChange: st => {
+                        if (st === 'paused') {
+                            setRunSyncStatus({ active: true, isPaused: true, source: 'terminal', label: 'CMD Paused' });
+                        } else if (st === 'running') {
+                            setRunSyncStatus({ active: true, isPaused: false, source: 'terminal', label: `CMD · ${mkt.symbol}` });
+                        } else if (st === 'stopped') {
+                            setRunSyncStatus({ active: false, source: null, label: '' });
+                        }
+                    },
+                    shouldAllowTrade: () => {
+                        if (!smart_entry.enabled || smart_entry.mode === 'off') return { allow: true };
+                        const check = shouldPauseForWeakSignal(
+                            live_entry_stream.digits,
+                            live_entry_stream.prices,
+                            smart_entry,
+                            {
+                                symbol: mkt.symbol,
+                                tradeType: config.tradeType,
+                                contractType: config.contractType,
+                                prediction: config.prediction,
+                            }
+                        );
+                        return check.pause ? { allow: false, reason: check.reason } : { allow: true };
+                    },
+                });
+                if (reason) logTerm(`${reason} → Direct CMD started on ${mkt.symbol}`, 'ok');
+                return true;
+            }
+
             const workspace = window.Blockly?.derivWorkspace;
             if (!workspace) {
                 botNotification(localize('Strategy engine is still loading. Try again in a moment.'));
                 return false;
             }
-            const mkt = marketOverride || current_market;
             const patched = xmlOverride || (raw_xml ? buildPatchedXml(mkt) : '');
             const runName = nameOverride || strategy_name || save_modal.bot_name || 'Strategy';
 
@@ -646,8 +720,10 @@ const Terminal = observer(({ handleTabChange }: TTerminalProps) => {
                     await waitForEngineIdle(5000);
                 }
 
-                const cooldownMs = Math.max(0, Number(cooldown_sec) || 0) * 1000;
-                await sleep(reason && cooldownMs > 0 ? Math.min(cooldownMs, 15000) : 250);
+                const cooldownMs = isSpeedModeEnabled() ? 0 : Math.max(0, Number(cooldown_sec) || 0) * 1000;
+                const handoffMs = isSpeedModeEnabled() ? 0 : 250;
+                const waitMs = reason && cooldownMs > 0 ? Math.min(cooldownMs, 15000) : handoffMs;
+                if (waitMs > 0) await sleep(waitMs);
                 if (!user_wants_running_ref.current) return false;
 
                 if (patched) {
@@ -664,7 +740,7 @@ const Terminal = observer(({ handleTabChange }: TTerminalProps) => {
                         logTerm(`Failed to load strategy on ${mkt.display_name}.`, 'err');
                         return false;
                     }
-                    await sleep(250);
+                    if (!isSpeedModeEnabled()) await sleep(120);
                 }
 
                 if (!user_wants_running_ref.current) return false;
@@ -683,7 +759,7 @@ const Terminal = observer(({ handleTabChange }: TTerminalProps) => {
                 setIsSwitching(false);
             }
         },
-        [buildPatchedXml, client.is_logged_in, cooldown_sec, current_market, logTerm, raw_xml, run_panel, save_modal.bot_name, strategy_name]
+        [buildPatchedXml, client.currency, client.is_logged_in, config, cooldown_sec, current_market, direct_cmd_mode, live_entry_stream.digits, live_entry_stream.prices, logTerm, raw_xml, run_panel, save_modal.bot_name, smart_entry, strategy_name]
     );
 
     const stopSafely = React.useCallback(
@@ -707,7 +783,14 @@ const Terminal = observer(({ handleTabChange }: TTerminalProps) => {
                 waiting_entry_ref.current = false;
                 setRunSyncStatus({ active: false, source: null, label: '' });
             }
-            if (run_panel.is_running || run_panel.has_open_contract) {
+            // Always stop Direct CMD engine synchronously first
+            if (terminalDirectEngine.isRunning() || terminalDirectEngine.hasOpenContract()) {
+                terminalDirectEngine.stop(true, reason);
+            }
+            // Hard-clear stopping lock if a previous stop hung, and always pause + stop bot safely
+            if (run_panel.is_running || run_panel.has_open_contract || run_panel.is_paused) {
+                run_panel.onPauseButtonClick?.();
+                api_base.is_stopping = false;
                 run_panel.stopBot();
             }
             setGuardNotice(intentional ? reason : '');
@@ -743,7 +826,14 @@ const Terminal = observer(({ handleTabChange }: TTerminalProps) => {
             setWindowRemainingSec(winNow.remainingSec);
             setGuardNotice('');
 
-            if (run_panel.is_running || run_panel.has_open_contract) {
+            // Always stop Direct CMD engine synchronously first
+            if (terminalDirectEngine.isRunning() || terminalDirectEngine.hasOpenContract()) {
+                terminalDirectEngine.stop(true, reason);
+            }
+            // Hard-clear stopping lock if a previous stop hung, and always pause + stop bot safely
+            if (run_panel.is_running || run_panel.has_open_contract || run_panel.is_paused) {
+                run_panel.onPauseButtonClick?.();
+                api_base.is_stopping = false;
                 run_panel.stopBot();
             }
             setRunSyncStatus({ active: true, source: 'terminal', label: `Paused · Until ${winNow.endLabel}` });
@@ -883,16 +973,118 @@ const Terminal = observer(({ handleTabChange }: TTerminalProps) => {
             logTerm(`Smart Entry TRIGGERED: ${smart_entry_eval.reason}`, 'ok');
             setWaitingEntry(false);
             waiting_entry_ref.current = false;
+            if (terminalDirectEngine.isRunning() && terminalDirectEngine.isPaused()) {
+                terminalDirectEngine.resume(smart_entry_eval.reason);
+                return;
+            }
+            if (run_panel.is_paused) {
+                run_panel.onResumeButtonClick?.();
+                setRunSyncStatus({ active: true, source: 'terminal', label: `Running · ${current_market.symbol}` });
+                return;
+            }
             loadAndRun(current_market, 'Smart Entry');
         }
-    }, [waiting_entry, smart_entry, smart_entry_eval, current_market, loadAndRun, logTerm]);
+    }, [waiting_entry, smart_entry, smart_entry_eval, current_market, loadAndRun, logTerm, run_panel]);
+
+    // Hot-patch live Direct CMD engine config on every change (0ms latency, no restart)
+    React.useEffect(() => {
+        if (!terminalDirectEngine.isRunning()) return;
+        terminalDirectEngine.updateConfig({
+            symbol: config.symbol,
+            contractType: config.contractType || 'DIGITEVEN',
+            stake: Math.max(0.35, Number(config.stake) || 1),
+            duration: Math.max(1, Number(config.duration) || 1),
+            durationUnit: config.durationUnit || 't',
+            prediction: config.prediction !== '' ? Number(config.prediction) : undefined,
+            barrier: config.barrier,
+            martingale: Number(config.martingale) || undefined,
+            takeProfit: Number(config.takeProfit) || undefined,
+            stopLoss: Number(config.stopLoss) || undefined,
+        });
+    }, [
+        config.symbol,
+        config.contractType,
+        config.stake,
+        config.duration,
+        config.durationUnit,
+        config.prediction,
+        config.barrier,
+        config.martingale,
+        config.takeProfit,
+        config.stopLoss,
+    ]);
+
+    // LIVE: Sync dynamic Differ prediction on the running Terminal + TradeEngine whenever signal shifts
+    React.useEffect(() => {
+        if (!smart_entry.enabled || !['differ_auto', 'differ_wait_rank'].includes(smart_entry.mode)) return;
+        if (!smart_entry_eval || smart_entry_eval.tradePrediction === null) return;
+        const nextPred = String(smart_entry_eval.tradePrediction);
+        if (config.prediction !== nextPred) {
+            setConfig(prev => ({
+                ...prev,
+                prediction: nextPred,
+                contractType: smart_entry_eval.contractType || prev.contractType,
+            }));
+            // Directly patch the live running TradeEngine so next trade immediately uses the new prediction
+            const engine = run_panel?.dbot?.interpreter?.bot?.tradeEngine;
+            if (engine?.tradeOptions && (run_panel.is_running || user_wants_running_ref.current)) {
+                engine.tradeOptions.prediction = Number(nextPred);
+                if (smart_entry_eval.contractType) {
+                    engine.activeRecoveryContractType = smart_entry_eval.contractType;
+                }
+            }
+            if (user_wants_running_ref.current || run_panel.is_running) {
+                logTerm(`Live signal shift: Differ prediction updated to #${nextPred}`, 'info');
+            }
+        }
+    }, [smart_entry.enabled, smart_entry.mode, smart_entry_eval, config.prediction, run_panel, logTerm]);
+
+    // LIVE: Per-tick weak/invalid signal guard — pauses immediately BEFORE more losing trades happen
+    React.useEffect(() => {
+        if (!smart_entry.enabled || smart_entry.mode === 'off') return;
+        const activeCmd = terminalDirectEngine.isRunning() && !terminalDirectEngine.isPaused();
+        const activeBlockly = run_panel.is_running && !run_panel.is_paused;
+        if ((!activeCmd && !activeBlockly) || waiting_entry_ref.current || window_paused_ref.current) return;
+        const check = shouldPauseForWeakSignal(live_entry_stream.digits, live_entry_stream.prices, smart_entry, {
+            symbol: config.symbol,
+            tradeType: config.tradeType,
+            contractType: config.contractType,
+            prediction: config.prediction,
+        });
+        if (check.pause) {
+            if (activeCmd) terminalDirectEngine.pause(check.reason);
+            if (activeBlockly) run_panel.onPauseButtonClick?.();
+            setWaitingEntry(true);
+            waiting_entry_ref.current = true;
+            setRunSyncStatus({ active: true, isPaused: true, source: 'terminal', label: 'Paused · Signal Weak' });
+            logTerm(`AUTO-PAUSED: ${check.reason}`, 'warn');
+            botNotification(localize('Paused: {{r}}', { r: check.reason }));
+        }
+    }, [
+        live_entry_stream.digits,
+        live_entry_stream.prices,
+        live_entry_stream.lastUpdatedAt,
+        smart_entry,
+        config.symbol,
+        config.tradeType,
+        config.contractType,
+        config.prediction,
+        run_panel,
+        logTerm,
+    ]);
 
     // Register global Run/Stop button sync for Terminal tab
     React.useEffect(() => {
         return registerTabRunner(DBOT_TABS.TERMINAL, {
             run: () => handleRunClick(),
             stop: () => stopSafely('Stopped via Run Panel.', true),
-            isActive: () => user_wants_running_ref.current || waiting_entry_ref.current,
+            pause: () => {
+                if (terminalDirectEngine.isRunning()) terminalDirectEngine.pause('Paused via Run Panel');
+            },
+            resume: () => {
+                if (terminalDirectEngine.isRunning()) terminalDirectEngine.resume('Resumed via Run Panel');
+            },
+            isActive: () => user_wants_running_ref.current || waiting_entry_ref.current || terminalDirectEngine.isRunning(),
         });
     });
 
@@ -1401,6 +1593,19 @@ const Terminal = observer(({ handleTabChange }: TTerminalProps) => {
                         </span>
                     )}
                     {always_run && <span className='bot-terminal__pill bot-terminal__pill--auto'>AUTO-RESUME</span>}
+                    <button
+                        type='button'
+                        className={`bot-terminal__pill ${direct_cmd_mode ? 'bot-terminal__pill--live' : 'bot-terminal__pill--stage-idle'}`}
+                        style={{ cursor: 'pointer', border: 'none' }}
+                        title={
+                            direct_cmd_mode
+                                ? localize('Direct CMD Mode ON: executes directly via WebSocket with zero Blockly/interpreter lag. Click to switch to Blockly XML mode.')
+                                : localize('Blockly XML Mode: click to switch to Direct CMD Mode for fastest execution.')
+                        }
+                        onClick={() => setDirectCmdMode(prev => !prev)}
+                    >
+                        {direct_cmd_mode ? 'CMD DIRECT' : 'BLOCKLY MODE'}
+                    </button>
                     <span className='bot-terminal__pill bot-terminal__pill--window'>
                         {clockWin.nowLabel} · {clockWin.startLabel}–{clockWin.endLabel}
                         {hourly_target_enabled

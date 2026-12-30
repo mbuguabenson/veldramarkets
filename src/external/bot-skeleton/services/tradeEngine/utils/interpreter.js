@@ -79,11 +79,17 @@ const Interpreter = () => {
 
     function pause() {
         paused = true;
+        if (bot?.tradeEngine) {
+            bot.tradeEngine.isPaused = true;
+        }
     }
 
     function resume() {
         if (!paused) return;
         paused = false;
+        if (bot?.tradeEngine) {
+            bot.tradeEngine.isPaused = false;
+        }
         if (pendingLoop && !$scope.stopped) {
             pendingLoop = false;
             loop();
@@ -104,10 +110,12 @@ const Interpreter = () => {
 
             func(...function_args.map(arg => js_interpreter.pseudoToNative(arg)))
                 .then(rv => {
+                    if ($scope.stopped) return;
                     callback(js_interpreter.nativeToPseudo(rv));
                     loop();
                 })
                 .catch(e => {
+                    if ($scope.stopped) return;
                     // e.error for errors get from API, e for code errors
                     $scope.observer.emit('Error', e.error || e);
                 });
@@ -232,6 +240,9 @@ const Interpreter = () => {
                 $scope.stopped = true;
                 paused = false;
                 pendingLoop = false;
+                if (bot?.tradeEngine) {
+                    bot.tradeEngine.isPaused = true;
+                }
                 $scope.is_error_triggered = false;
                 globalObserver.emit('bot.stop');
                 const { ticksService } = $scope;

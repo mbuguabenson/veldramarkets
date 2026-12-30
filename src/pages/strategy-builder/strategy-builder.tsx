@@ -26,9 +26,11 @@ import {
     DEFAULT_SMART_ENTRY,
     evaluateSmartEntry,
     shouldPauseEvenOddBurst,
+    shouldPauseForWeakSignal,
     syncSmartEntryWithTrade,
     TSmartEntryConfig,
 } from '@/utils/smart-entry-engine';
+import { isSpeedModeEnabled } from '@/utils/speed-mode';
 import { sendBotToTerminal } from '@/utils/terminal-bridge';
 import { formatDisplayMoney, useDisplayCurrency } from '@/utils/usd-kes-rate';
 import { localize } from '@deriv-com/translations';
@@ -386,7 +388,7 @@ const StrategyBuilder = observer(({ handleTabChange }: TStrategyBuilderProps) =>
                     setStatusNote(`Could not load "${params.name}"`);
                     return false;
                 }
-                await sleep(250);
+                if (!isSpeedModeEnabled()) await sleep(120);
                 if (!user_wants_running_ref.current) return false;
                 setWaitingEntryId(null);
                 waiting_entry_ref.current = null;
@@ -418,7 +420,9 @@ const StrategyBuilder = observer(({ handleTabChange }: TStrategyBuilderProps) =>
             setIsWindowPaused(false);
             setPauseReason('');
             setRunSyncStatus({ active: false, source: null, label: '' });
-            if (run_panel.is_running || run_panel.has_open_contract) {
+            if (run_panel.is_running || run_panel.has_open_contract || run_panel.is_paused) {
+                run_panel.onPauseButtonClick?.();
+                api_base.is_stopping = false;
                 run_panel.stopBot();
             }
             setStatusNote(reason);
@@ -850,13 +854,70 @@ const StrategyBuilder = observer(({ handleTabChange }: TStrategyBuilderProps) =>
 
     const activeSmartEval = React.useMemo(() => {
         if (!barsCard?.smartEntry?.enabled || barsCard.smartEntry.mode === 'off') return null;
-        return evaluateSmartEntry(activeStream.digits, barsCard.smartEntry, entry_tracker_ref.current, {
-            symbol: barsCard.symbol,
-            tradeType: barsCard.tradeType,
-            contractType: barsCard.contractType,
-            prediction: barsCard.prediction,
+        return evaluateSmartEntry(
+            activeStream.digits,
+            barsCard.smartEntry,
+            entry_tracker_ref.current,
+            {
+                symbol: barsCard.symbol,
+                tradeType: barsCard.tradeType,
+                contractType: barsCard.contractType,
+                prediction: barsCard.prediction,
+            },
+            activeStream.prices
+        );
+    }, [
+        activeStream.digits,
+        activeStream.prices,
+        activeStream.lastUpdatedAt,
+        barsCard?.smartEntry,
+        barsCard?.symbol,
+        barsCard?.tradeType,
+        barsCard?.contractType,
+        barsCard?.prediction,
+    ]);
+
+    // LIVE: Update Differ prediction on running card & live TradeEngine when signal shifts
+    React.useEffect(() => {
+        if (!barsCard?.smartEntry?.enabled || !['differ_auto', 'differ_wait_rank'].includes(barsCard.smartEntry.mode)) return;
+        if (!activeSmartEval || activeSmartEval.tradePrediction === null) return;
+        const nextPred = String(activeSmartEval.tradePrediction);
+        if (barsCard.prediction !== nextPred) {
+            updateCard(barsCard.id, {
+                prediction: nextPred,
+                contractType: activeSmartEval.contractType || barsCard.contractType,
+            });
+            const engine = run_panel?.dbot?.interpreter?.bot?.tradeEngine;
+            if (engine?.tradeOptions && run_panel.is_running && active_id_ref.current === barsCard.id) {
+                engine.tradeOptions.prediction = Number(nextPred);
+                if (activeSmartEval.contractType) {
+                    engine.activeRecoveryContractType = activeSmartEval.contractType;
+                }
+            }
+        }
+    }, [activeSmartEval, barsCard?.id, barsCard?.prediction, barsCard?.contractType, barsCard?.smartEntry, run_panel]);
+
+    // LIVE: Per-tick weak/invalid signal guard — pauses Strategy Builder immediately before extra losses
+    React.useEffect(() => {
+        if (!run_panel.is_running || run_panel.is_paused || waiting_entry_ref.current || window_paused_ref.current) return;
+        const activeCard = strategies_ref.current.find(s => s.id === active_id_ref.current);
+        if (!activeCard?.smartEntry?.enabled || activeCard.smartEntry.mode === 'off') return;
+        if (barsCard?.id !== activeCard.id) return;
+        const check = shouldPauseForWeakSignal(activeStream.digits, activeStream.prices, activeCard.smartEntry, {
+            symbol: activeCard.symbol,
+            tradeType: activeCard.tradeType,
+            contractType: activeCard.contractType,
+            prediction: activeCard.prediction,
         });
-    }, [activeStream.digits, activeStream.lastUpdatedAt, barsCard?.smartEntry, barsCard?.symbol, barsCard?.tradeType, barsCard?.contractType, barsCard?.prediction]);
+        if (check.pause) {
+            run_panel.onPauseButtonClick?.();
+            setWaitingEntryId(activeCard.id);
+            waiting_entry_ref.current = activeCard.id;
+            setStatusNote(`AUTO-PAUSED (${activeCard.name}): ${check.reason}`);
+            setRunSyncStatus({ active: true, isPaused: true, source: 'strategy_builder', label: 'Paused · Signal Weak' });
+            botNotification(localize('Paused: {{r}}', { r: check.reason }));
+        }
+    }, [activeStream.digits, activeStream.prices, activeStream.lastUpdatedAt, barsCard?.id, run_panel]);
 
     // Auto-launch when waiting card's Smart Entry Trigger OR Entry Logic Bar/% clauses become READY
     React.useEffect(() => {
@@ -906,6 +967,11 @@ const StrategyBuilder = observer(({ handleTabChange }: TStrategyBuilderProps) =>
             botNotification(localize('Entry triggered: {{r}}', { r: activeSmartEval?.reason || liveReason || targetCard.name }));
             setWaitingEntryId(null);
             waiting_entry_ref.current = null;
+            if (run_panel.is_paused && active_id_ref.current === patchedCard.id) {
+                run_panel.onResumeButtonClick?.();
+                setRunSyncStatus({ active: true, source: 'strategy_builder', label: `${patchedCard.name} · ${patchedCard.symbol}` });
+                return;
+            }
             launchCard(patchedCard, 'Entry Signal');
         }
     }, [waiting_entry_id, activeSmartEval, activeStream.digits, activeStream.lastUpdatedAt, barsCard?.id, launchCard]);

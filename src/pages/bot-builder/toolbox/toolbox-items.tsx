@@ -168,6 +168,7 @@ export const ToolboxItems = () =>
             </Category>
             <Category id='trade_results' name={localize('Restart trading conditions')}>
                 <Block type='after_purchase' />
+                <Block type='auto_switch_recovery' />
                 <Block type='trade_again' />
             </Category>
 

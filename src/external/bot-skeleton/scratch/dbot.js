@@ -460,14 +460,20 @@ class DBot {
     }
 
     pauseBot() {
-        if (!this.is_bot_running || !this.interpreter?.pause) return;
         this.is_bot_paused = true;
+        if (this.interpreter?.bot?.tradeEngine) {
+            this.interpreter.bot.tradeEngine.isPaused = true;
+        }
+        if (!this.is_bot_running || !this.interpreter?.pause) return;
         this.interpreter.pause();
     }
 
     resumeBot() {
-        if (!this.is_bot_running || !this.interpreter?.resume) return;
         this.is_bot_paused = false;
+        if (this.interpreter?.bot?.tradeEngine) {
+            this.interpreter.bot.tradeEngine.isPaused = false;
+        }
+        if (!this.is_bot_running || !this.interpreter?.resume) return;
         this.interpreter.resume();
     }
 
@@ -476,10 +482,13 @@ class DBot {
      * that trade will be completed first to reflect correct contract status in UI.
      */
     async stopBot() {
-        if (api_base.is_stopping) return;
+        this.is_bot_paused = false;
+        if (this.interpreter?.bot?.tradeEngine) {
+            this.interpreter.bot.tradeEngine.isPaused = true;
+        }
+        if (api_base.is_stopping && !this.is_bot_running) return;
 
         api_base.setIsRunning(false);
-        this.is_bot_paused = false;
 
         await this.interpreter.stop();
         this.is_bot_running = false;

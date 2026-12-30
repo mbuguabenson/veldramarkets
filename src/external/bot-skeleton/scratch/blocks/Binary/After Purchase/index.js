@@ -1,4 +1,5 @@
 import './after_purchase';
+import './auto_switch_recovery';
 import './check_result';
 import './read_details';
 import './trade_again';

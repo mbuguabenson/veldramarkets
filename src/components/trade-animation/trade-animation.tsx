@@ -15,6 +15,7 @@ import {
     RUN_SYNC_EVENTS,
     TRunSyncStatus,
 } from '@/utils/run-sync';
+import { useSpeedMode } from '@/utils/speed-mode';
 import { LabelPairedPlayLgFillIcon, LabelPairedSquareLgFillIcon } from '@deriv/quill-icons/LabelPaired';
 import { Localize, localize } from '@deriv-com/translations';
 import { useDevice } from '@deriv-com/ui';
@@ -50,6 +51,7 @@ const TradeAnimation = observer(({ className, should_show_overlay }: TTradeAnima
     } = run_panel;
     const [shouldDisable, setShouldDisable] = React.useState(false);
     const [syncStatus, setSyncStatus] = React.useState<TRunSyncStatus>(() => getRunSyncStatus());
+    const [speedMode, setSpeedMode] = useSpeedMode();
     const is_unavailable_for_payment_agent = false;
 
     React.useEffect(() => {
@@ -295,6 +297,24 @@ const TradeAnimation = observer(({ className, should_show_overlay }: TTradeAnima
                     )}
                 </button>
             )}
+            <button
+                type='button'
+                id='db-animation__speed-toggle'
+                className={classNames('animation__speed-toggle', {
+                    'is-active': speedMode,
+                })}
+                aria-pressed={speedMode}
+                title={
+                    speedMode
+                        ? localize('Speed Mode ON: trades every tick without skipping (duplicate-trade guarded)')
+                        : localize('Enable Speed Mode: trade every tick with zero extra delay')
+                }
+                aria-label={speedMode ? localize('Disable Speed Mode') : localize('Enable Speed Mode')}
+                onClick={() => setSpeedMode(!speedMode)}
+            >
+                <span className='animation__speed-bolt' aria-hidden='true'>⚡</span>
+                <span className='animation__speed-label'>{speedMode ? localize('1T') : localize('SPD')}</span>
+            </button>
             <div
                 className={classNames('animation__container', className, {
                     'animation--running': contract_stage > 0 && !effectivePaused,

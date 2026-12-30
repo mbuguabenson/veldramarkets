@@ -1,4 +1,5 @@
 import { localize } from '@deriv-com/translations';
+import { isSpeedModeEnabled } from '@/utils/speed-mode';
 import { sendPurchase } from '../../api/connection-bus';
 import { LogTypes } from '../../../constants/messages';
 import { api_base } from '../../api/api-base';
@@ -20,10 +21,36 @@ let purchase_reference;
 export default Engine =>
     class Purchase extends Engine {
         purchase(contract_type) {
-            // Prevent calling purchase twice
+            // Hard guard: never place a buy if paused or stopped (prevents losing trades on weak signal / Stop click)
+            if (this.$scope?.stopped || this.isPaused) {
+                return Promise.resolve();
+            }
+
+            // Apply active recovery override from Blockly auto_switch_recovery block or live Differ update
+            const effective_contract_type = this.activeRecoveryContractType || contract_type;
+            if (this.activeRecoveryContractType) {
+                this.activeRecoveryContractType = null;
+            }
+
+            // Prevent calling purchase twice in the same scope
             if (this.store.getState().scope !== BEFORE_PURCHASE) {
                 return Promise.resolve();
             }
+
+            // Duplicate-tick guard for Speed Mode (trade every tick without placing two orders on the same tick)
+            const currentEpoch = this.store.getState().newTick;
+            if (
+                isSpeedModeEnabled() &&
+                currentEpoch !== undefined &&
+                this.lastPurchasedEpoch === currentEpoch &&
+                this.lastPurchasedSymbol === this.symbol
+            ) {
+                return Promise.resolve();
+            }
+            this.lastPurchasedEpoch = currentEpoch;
+            this.lastPurchasedSymbol = this.symbol;
+
+            contract_type = effective_contract_type;
 
             const onSuccess = response => {
                 // Don't unnecessarily send a forget request for a purchased contract.

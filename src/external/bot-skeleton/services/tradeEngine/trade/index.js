@@ -2,6 +2,7 @@ import { onApiMessage } from '../../api/connection-bus';
 import { applyMiddleware, createStore } from 'redux';
 import { thunk } from 'redux-thunk';
 import { getLocalizedErrorMessage } from '@/constants/backend-error-messages';
+import { isSpeedModeEnabled } from '@/utils/speed-mode';
 import { createError } from '../../../utils/error';
 import { observer as globalObserver } from '../../../utils/observer';
 import { api_base } from '../../api/api-base';
@@ -18,46 +19,78 @@ import Sell from './Sell';
 import Ticks from './Ticks';
 import Total from './Total';
 
-const watchBefore = store =>
+const watchBefore = (store, engine) =>
     watchScope({
         store,
+        engine,
         stopScope: constants.DURING_PURCHASE,
         passScope: constants.BEFORE_PURCHASE,
         passFlag: 'proposalsReady',
+        allowImmediateReady: true,
     });
 
-const watchDuring = store =>
+const watchDuring = (store, engine) =>
     watchScope({
         store,
+        engine,
         stopScope: constants.STOP,
         passScope: constants.DURING_PURCHASE,
         passFlag: 'openContract',
+        allowImmediateReady: false,
     });
 
-/* The watchScope function is called randomly and resets the prevTick
- * which leads to the same problem we try to solve. So prevTick is isolated
- */
-let prevTick;
-const watchScope = ({ store, stopScope, passScope, passFlag }) => {
+const watchScope = ({ store, engine, stopScope, passScope, passFlag, allowImmediateReady }) => {
+    const initial = store.getState();
     // in case watch is called after stop is fired
-    if (store.getState().scope === stopScope) {
+    if (initial.scope === stopScope || engine?.$scope?.stopped) {
         return Promise.resolve(false);
     }
+
+    // Immediate zero-lag sync: if BEFORE_PURCHASE & proposals are already ready on this tick,
+    // don't sleep 1-3 extra ticks waiting for another NEW_TICK event (still block duplicates in Speed Mode).
+    const speedMode = isSpeedModeEnabled();
+    const alreadyBoughtThisTick =
+        speedMode &&
+        initial.newTick !== undefined &&
+        engine?.lastPurchasedEpoch === initial.newTick &&
+        engine?.lastPurchasedSymbol === engine?.symbol;
+
+    if (
+        allowImmediateReady &&
+        !engine?.isPaused &&
+        initial.scope === passScope &&
+        initial[passFlag] &&
+        !alreadyBoughtThisTick
+    ) {
+        return Promise.resolve(true);
+    }
+
+    let lastSeenTick = initial.newTick;
     return new Promise(resolve => {
         const unsubscribe = store.subscribe(() => {
             const newState = store.getState();
 
-            if (newState.newTick === prevTick) return;
-            prevTick = newState.newTick;
-
-            if (newState.scope === passScope && newState[passFlag]) {
-                unsubscribe();
-                resolve(true);
-            }
-
-            if (newState.scope === stopScope) {
+            if (newState.scope === stopScope || engine?.$scope?.stopped) {
                 unsubscribe();
                 resolve(false);
+                return;
+            }
+
+            if (engine?.isPaused) return;
+
+            const isNewTick = newState.newTick !== undefined && newState.newTick !== lastSeenTick;
+            if (!speedMode && !isNewTick) return;
+            if (isNewTick) lastSeenTick = newState.newTick;
+
+            const duplicateSameTick =
+                allowImmediateReady &&
+                newState.newTick !== undefined &&
+                engine?.lastPurchasedEpoch === newState.newTick &&
+                engine?.lastPurchasedSymbol === engine?.symbol;
+
+            if (newState.scope === passScope && newState[passFlag] && !duplicateSameTick) {
+                unsubscribe();
+                resolve(true);
             }
         });
     });
@@ -75,6 +108,11 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
         };
         this.subscription_id_for_accumulators = null;
         this.is_proposal_requested_for_accumulators = false;
+        this.isPaused = false;
+        this.lastPurchasedEpoch = null;
+        this.lastPurchasedSymbol = null;
+        this.activeRecoveryContractType = null;
+        this.recoveryLossStreak = 0;
         this.store = createStore(rootReducer, applyMiddleware(thunk));
     }
 
@@ -86,7 +124,7 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
         this.options = options;
         this.startPromise = this.loginAndGetBalance(token);
 
-        if (!this.checkTicksPromiseExists()) this.watchTicks(symbol);
+        if (!this.checkTicksPromiseExists() || this.symbol !== symbol) this.watchTicks(symbol);
     }
 
     start(tradeOptions) {
@@ -147,9 +185,56 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
 
     watch(watchName) {
         if (watchName === 'before') {
-            return watchBefore(this.store);
+            return watchBefore(this.store, this);
         }
-        return watchDuring(this.store);
+        return watchDuring(this.store, this);
+    }
+
+    /**
+     * Triggered by the custom Blockly `auto_switch_recovery` block.
+     * Switches market/volatility, trade type, and prediction ONLY when activated.
+     */
+    applyRecoverySwitch(cfg = {}) {
+        if (!cfg || !cfg.enabled) return;
+        const lastProfit = Number(this.data?.contract?.profit ?? 0);
+        const lastWon = lastProfit > 0;
+        this.recoveryLossStreak = lastWon ? 0 : (this.recoveryLossStreak || 0) + 1;
+
+        const trigger = cfg.triggerOn || 'on_loss';
+        const shouldSwitch =
+            trigger === 'every_trade' ||
+            (trigger === 'on_loss' && !lastWon) ||
+            (trigger === 'after_2_losses' && !lastWon && this.recoveryLossStreak >= 2) ||
+            (trigger === 'after_3_losses' && !lastWon && this.recoveryLossStreak >= 3);
+
+        if (!shouldSwitch) return;
+
+        if (trigger === 'after_2_losses' || trigger === 'after_3_losses') {
+            this.recoveryLossStreak = 0;
+        }
+
+        if (cfg.symbol && cfg.symbol !== 'KEEP' && cfg.symbol !== this.symbol) {
+            if (this.options) this.options.symbol = cfg.symbol;
+            if (this.tradeOptions) this.tradeOptions.symbol = cfg.symbol;
+            this.watchTicks(cfg.symbol);
+        }
+        if (cfg.contractType && cfg.contractType !== 'KEEP') {
+            this.activeRecoveryContractType = cfg.contractType;
+        }
+        if (
+            cfg.contractType &&
+            ['DIGITOVER', 'DIGITUNDER', 'DIGITDIFF', 'DIGITMATCH'].includes(cfg.contractType) &&
+            Number.isFinite(Number(cfg.prediction))
+        ) {
+            if (this.tradeOptions) {
+                this.tradeOptions.prediction = Math.max(0, Math.min(9, Math.floor(Number(cfg.prediction))));
+            }
+        }
+        globalObserver.emit('ui.log.info', {
+            message: `Auto-Switch Recovery applied: ${cfg.symbol !== 'KEEP' ? cfg.symbol : this.symbol} · ${
+                cfg.contractType !== 'KEEP' ? cfg.contractType : 'same trade'
+            }${Number.isFinite(Number(cfg.prediction)) ? ` #${cfg.prediction}` : ''}`,
+        });
     }
 
     makeDirectPurchaseDecision() {

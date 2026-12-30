@@ -6,7 +6,8 @@ export type TSmartEntryMode =
     | 'differ_auto'
     | 'differ_wait_rank'
     | 'over_under_smart'
-    | 'even_odd_smart';
+    | 'even_odd_smart'
+    | 'rise_fall_smart';
 
 export type TSmartEntryConfig = {
     enabled: boolean;
@@ -32,6 +33,10 @@ export type TSmartEntryConfig = {
     eoAllowAlternating: boolean;
     eoMaxBurstRuns: number;
     eoPauseOnOppAppear: boolean;
+    // Rise / Fall Smart
+    rfDirection: 'CALL' | 'PUT';
+    rfMinConsecutive: number;
+    rfMaxOppLast5: number;
 };
 
 export const DEFAULT_SMART_ENTRY: TSmartEntryConfig = {
@@ -53,7 +58,10 @@ export const DEFAULT_SMART_ENTRY: TSmartEntryConfig = {
     eoOppConsecutive: 2,
     eoAllowAlternating: true,
     eoMaxBurstRuns: 5,
-    eoPauseOnOppAppear: false,
+    eoPauseOnOppAppear: true,
+    rfDirection: 'CALL',
+    rfMinConsecutive: 2,
+    rfMaxOppLast5: 1,
 };
 
 export type TSmartEntryTracker = {
@@ -138,6 +146,12 @@ export const syncSmartEntryWithTrade = (
     } else if (ct === 'DIGITODD' && next.eoTarget !== 'ODD') {
         next.eoTarget = 'ODD';
         changed = true;
+    } else if (ct === 'CALL' && next.rfDirection !== 'CALL') {
+        next.rfDirection = 'CALL';
+        changed = true;
+    } else if (ct === 'PUT' && next.rfDirection !== 'PUT') {
+        next.rfDirection = 'PUT';
+        changed = true;
     }
 
     if (ctx.prediction !== undefined && ctx.prediction !== '') {
@@ -155,7 +169,8 @@ export const evaluateSmartEntry = (
     allDigits: number[],
     config: TSmartEntryConfig,
     tracker?: TSmartEntryTracker,
-    tradeContext?: TTradeContext
+    tradeContext?: TTradeContext,
+    allPrices?: number[]
 ): TSmartEntryEvaluation => {
     const effectiveConfig = tradeContext ? syncSmartEntryWithTrade(config, tradeContext) : config;
     const sampleSize = Math.max(15, Math.min(1000, Math.floor(effectiveConfig.sampleWindow || 100)));
@@ -384,7 +399,188 @@ export const evaluateSmartEntry = (
         };
     }
 
+    // 6. RISE / FALL SMART ENTRY
+    if (config.mode === 'rise_fall_smart') {
+        const prices = Array.isArray(allPrices) ? allPrices.slice(-sampleSize) : [];
+        if (prices.length < 6) {
+            return {
+                ...baseResult,
+                reason: `Collecting price ticks (${prices.length}/6)...`,
+            };
+        }
+        const wantRise = config.rfDirection === 'CALL';
+        const needStreak = Math.max(1, Math.min(6, Math.floor(config.rfMinConsecutive || 2)));
+        const maxOpp5 = Math.max(0, Math.min(4, Math.floor(config.rfMaxOppLast5 ?? 1)));
+        const deltas: number[] = [];
+        for (let i = 1; i < prices.length; i++) {
+            const d = prices[i] - prices[i - 1];
+            if (d !== 0) deltas.push(d);
+        }
+        const last5 = deltas.slice(-5);
+        const oppCount5 = last5.filter(d => (wantRise ? d < 0 : d > 0)).length;
+        let streak = 0;
+        for (let i = deltas.length - 1; i >= 0; i--) {
+            if (wantRise ? deltas[i] > 0 : deltas[i] < 0) streak += 1;
+            else break;
+        }
+        const streakOk = streak >= needStreak;
+        const oppOk = oppCount5 <= maxOpp5;
+        const ready = streakOk && oppOk;
+        const dirLabel = wantRise ? 'RISE' : 'FALL';
+        return {
+            ...baseResult,
+            ready,
+            entryDigit: lastDigit,
+            contractType: wantRise ? 'CALL' : 'PUT',
+            statsLabel: `${dirLabel} streak ${streak}/${needStreak} · opp last5: ${oppCount5}/${maxOpp5}`,
+            reason: ready
+                ? `${dirLabel} READY! Momentum streak ${streak} (opp ${oppCount5}/5)`
+                : !oppOk
+                  ? `Paused: too many opposite moves in last 5 (${oppCount5} > ${maxOpp5})`
+                  : `Waiting: ${dirLabel} streak ${streak}/${needStreak}`,
+        };
+    }
+
     return baseResult;
+};
+
+/**
+ * Live per-tick weakening check for an active running bot.
+ * Returns { pause: true, reason } when the active signal weakens or becomes invalid
+ * so engines pause immediately BEFORE placing more losing trades.
+ */
+export const shouldPauseForWeakSignal = (
+    allDigits: number[],
+    allPrices: number[] | undefined,
+    config: TSmartEntryConfig,
+    tradeContext?: TTradeContext
+): { pause: boolean; reason: string } => {
+    const effective = tradeContext ? syncSmartEntryWithTrade(config, tradeContext) : config;
+    if (!effective.enabled || effective.mode === 'off') {
+        return { pause: false, reason: '' };
+    }
+    const sampleSize = Math.max(15, Math.min(1000, Math.floor(effective.sampleWindow || 100)));
+    const digits = allDigits.slice(-sampleSize);
+    if (digits.length < 7) return { pause: false, reason: '' };
+
+    // Over / Under: pause immediately if excluded digits exceed thresholds or 2 consecutive excluded appear
+    if (effective.mode === 'over_under_smart') {
+        const pred = Math.max(0, Math.min(9, Math.floor(effective.ouPrediction)));
+        const isUnder = effective.ouDirection === 'UNDER';
+        const isExcluded = (d: number) => (isUnder ? d >= pred : d <= pred);
+        const last2 = digits.slice(-2);
+        const last7 = digits.slice(-7);
+        const last15 = digits.slice(-15);
+        const ex7 = last7.filter(isExcluded).length;
+        const ex15 = last15.filter(isExcluded).length;
+        if (last2.length === 2 && isExcluded(last2[0]) && isExcluded(last2[1])) {
+            return {
+                pause: true,
+                reason: `${effective.ouDirection} ${pred} weakened: 2 consecutive excluded digits (#${last2[0]}, #${last2[1]})`,
+            };
+        }
+        if (ex7 > effective.ouMaxExcludedLast7) {
+            return {
+                pause: true,
+                reason: `${effective.ouDirection} ${pred} weakened: ${ex7} excluded digits in last 7 (max ${effective.ouMaxExcludedLast7})`,
+            };
+        }
+        if (last15.length >= 15 && ex15 > effective.ouMaxExcludedLast15) {
+            return {
+                pause: true,
+                reason: `${effective.ouDirection} ${pred} weakened: ${ex15} excluded digits in last 15 (max ${effective.ouMaxExcludedLast15})`,
+            };
+        }
+        return { pause: false, reason: '' };
+    }
+
+    // Even / Odd: pause when opposite digits surge or appear while pause-on-opp is enabled
+    if (effective.mode === 'even_odd_smart') {
+        const targetEven = effective.eoTarget === 'EVEN';
+        const isOpp = (d: number) => (targetEven ? d % 2 !== 0 : d % 2 === 0);
+        const oppLabel = targetEven ? 'ODD' : 'EVEN';
+        const last5Opp = digits.slice(-5).filter(isOpp).length;
+        const last2 = digits.slice(-2);
+        if (last5Opp >= 4) {
+            return {
+                pause: true,
+                reason: `${effective.eoTarget} weakened: ${last5Opp}/5 recent digits are ${oppLabel}`,
+            };
+        }
+        if (effective.eoPauseOnOppAppear && last2.length === 2 && isOpp(last2[0]) && isOpp(last2[1])) {
+            return {
+                pause: true,
+                reason: `${effective.eoTarget} paused: 2 consecutive ${oppLabel} digits appeared`,
+            };
+        }
+        return { pause: false, reason: '' };
+    }
+
+    // Rise / Fall: pause when opposite price moves exceed threshold or 2 consecutive opposite ticks appear
+    if (effective.mode === 'rise_fall_smart') {
+        const prices = Array.isArray(allPrices) ? allPrices.slice(-sampleSize) : [];
+        if (prices.length < 4) return { pause: false, reason: '' };
+        const wantRise = effective.rfDirection === 'CALL';
+        const deltas: number[] = [];
+        for (let i = 1; i < prices.length; i++) {
+            const d = prices[i] - prices[i - 1];
+            if (d !== 0) deltas.push(d);
+        }
+        const last5 = deltas.slice(-5);
+        const last2 = deltas.slice(-2);
+        const isOppMove = (d: number) => (wantRise ? d < 0 : d > 0);
+        const oppCount5 = last5.filter(isOppMove).length;
+        const maxOpp5 = Math.max(0, Math.min(4, Math.floor(effective.rfMaxOppLast5 ?? 1)));
+        const dirLabel = wantRise ? 'RISE' : 'FALL';
+        if (last2.length === 2 && isOppMove(last2[0]) && isOppMove(last2[1])) {
+            return {
+                pause: true,
+                reason: `${dirLabel} weakened: 2 consecutive opposite ticks`,
+            };
+        }
+        if (last5.length >= 5 && oppCount5 > maxOpp5) {
+            return {
+                pause: true,
+                reason: `${dirLabel} weakened: ${oppCount5}/5 opposite ticks (max ${maxOpp5})`,
+            };
+        }
+        return { pause: false, reason: '' };
+    }
+
+    // Auto-Differ: pause if 2nd-least digit exceeds maxPct threshold
+    if (effective.mode === 'differ_auto') {
+        const { pcts, rankDigitMap } = rankDigits(digits);
+        const candidate = rankDigitMap.second_least;
+        const pct = pcts[candidate];
+        if (pct >= (effective.differMaxPct || 10)) {
+            return {
+                pause: true,
+                reason: `Auto-Differ weakened: 2nd least #${candidate} rose to ${pct.toFixed(1)}% (limit ${effective.differMaxPct}%)`,
+            };
+        }
+        return { pause: false, reason: '' };
+    }
+
+    // Bar Rank: pause if ranked digit broke the configured % operator/threshold
+    if (effective.mode === 'bar_rank') {
+        const { pcts, rankDigitMap } = rankDigits(digits);
+        const targetDigit = rankDigitMap[effective.targetRank];
+        const targetPct = pcts[targetDigit];
+        const opOk =
+            effective.pctOperator === 'lte'
+                ? targetPct <= effective.pctThreshold
+                : targetPct >= effective.pctThreshold;
+        if (!opOk) {
+            const opSym = effective.pctOperator === 'lte' ? '≤' : '≥';
+            return {
+                pause: true,
+                reason: `Bar rank weakened: #${targetDigit} is ${targetPct.toFixed(1)}% (need ${opSym} ${effective.pctThreshold}%)`,
+            };
+        }
+        return { pause: false, reason: '' };
+    }
+
+    return { pause: false, reason: '' };
 };
 
 /**

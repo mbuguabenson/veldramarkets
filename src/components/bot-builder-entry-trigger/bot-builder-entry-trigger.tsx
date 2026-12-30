@@ -17,6 +17,7 @@ import {
     loadSmartEntryConfig,
     saveSmartEntryConfig,
     shouldPauseEvenOddBurst,
+    shouldPauseForWeakSignal,
     SMART_ENTRY_STORAGE_KEYS,
     syncSmartEntryWithTrade,
     TSmartEntryConfig,
@@ -161,8 +162,8 @@ const BotBuilderEntryTrigger = observer(() => {
 
     const evaluation = React.useMemo(() => {
         if (!entryCfg.enabled || entryCfg.mode === 'off') return null;
-        return evaluateSmartEntry(stream.digits, entryCfg, trackerRef.current, wsTrade);
-    }, [stream.digits, stream.lastUpdatedAt, entryCfg, wsTrade]);
+        return evaluateSmartEntry(stream.digits, entryCfg, trackerRef.current, wsTrade, stream.prices);
+    }, [stream.digits, stream.prices, stream.lastUpdatedAt, entryCfg, wsTrade]);
 
     const disarm = React.useCallback((reason?: string) => {
         armedRef.current = false;
@@ -257,18 +258,59 @@ const BotBuilderEntryTrigger = observer(() => {
         [client.is_logged_in, disarm, entryCfg.mode, patchWorkspacePredictionAndContract, run_panel]
     );
 
-    // Watch entry condition when armed in Bot Builder
+    // Watch entry condition when armed in Bot Builder (handles start, live differ updates, weak-signal pause & resume)
     React.useEffect(() => {
         if (!isArmed || !entryCfg.enabled || entryCfg.mode === 'off') return;
-        if (run_panel.is_running || run_panel.has_open_contract) return;
         if (!evaluation) return;
+
+        // Live dynamic Differ prediction update while running
+        if (['differ_auto', 'differ_wait_rank'].includes(entryCfg.mode) && evaluation.tradePrediction !== null) {
+            const nextPred = Number(evaluation.tradePrediction);
+            const engine = run_panel?.dbot?.interpreter?.bot?.tradeEngine;
+            if (engine?.tradeOptions && run_panel.is_running && engine.tradeOptions.prediction !== nextPred) {
+                engine.tradeOptions.prediction = nextPred;
+                patchWorkspacePredictionAndContract(evaluation.contractType, nextPred);
+            }
+        }
+
+        // If running & not paused, check per-tick weakening
+        if (run_panel.is_running && !run_panel.is_paused) {
+            const check = shouldPauseForWeakSignal(stream.digits, stream.prices, entryCfg, wsTrade);
+            if (check.pause) {
+                run_panel.onPauseButtonClick?.();
+                setRunSyncStatus({ active: true, isPaused: true, source: 'bot_builder', label: localize('Paused · Signal Weak') });
+                botNotification(localize('Paused: {{r}}', { r: check.reason }));
+            }
+            return;
+        }
+
+        // Resume if paused and signal becomes valid again
+        if (run_panel.is_running && run_panel.is_paused && evaluation.ready) {
+            run_panel.onResumeButtonClick?.();
+            setRunSyncStatus({ active: true, source: 'bot_builder', label: localize('Running (Entry Trigger)') });
+            botNotification(localize('Resumed: {{r}}', { r: evaluation.reason }));
+            return;
+        }
+
+        if (run_panel.is_running || run_panel.has_open_contract) return;
         if (evaluation.ready) {
             botNotification(localize('Entry triggered: {{r}}', { r: evaluation.reason }));
             startBotNow(evaluation.contractType, evaluation.tradePrediction);
         } else {
             setRunSyncStatus({ active: true, source: 'bot_builder', label: localize('Waiting Entry') });
         }
-    }, [isArmed, entryCfg.enabled, entryCfg.mode, evaluation, run_panel.is_running, run_panel.has_open_contract, startBotNow]);
+    }, [
+        isArmed,
+        entryCfg,
+        evaluation,
+        stream.digits,
+        stream.prices,
+        stream.lastUpdatedAt,
+        wsTrade,
+        run_panel,
+        startBotNow,
+        patchWorkspacePredictionAndContract,
+    ]);
 
     // Pause burst if Even/Odd excluded opposite appears or burst cap reached
     React.useEffect(() => {
