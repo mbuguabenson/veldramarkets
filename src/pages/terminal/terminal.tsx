@@ -632,6 +632,7 @@ const Terminal = observer(({ handleTabChange }: TTerminalProps) => {
             return {
                 name: card.name || 'Instant Strategy',
                 market: mkt,
+                currency: client.currency || 'USD',
                 tradeTypeCategory: tt.category,
                 tradeType: tt.tradeType,
                 contractType: card.contractType,
@@ -647,7 +648,7 @@ const Terminal = observer(({ handleTabChange }: TTerminalProps) => {
                 reanalyzePauseSec: card.reanalyzePauseSec,
             };
         },
-        [current_market, getMarketsForGroup]
+        [client.currency, current_market, getMarketsForGroup]
     );
 
     const waitForEngineIdle = async (timeoutMs = 5000) => {

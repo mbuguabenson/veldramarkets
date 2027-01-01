@@ -37,8 +37,6 @@ type TSymbolChannel = {
 };
 
 const MAX_BUFFER = 1000;
-const STALE_MS = 3500;
-const REQUEST_COOLDOWN_MS = 2000;
 const RELEASE_GRACE_MS = 12000;
 
 const getLastDigit = (price: number, pipSize: number): number => {
@@ -51,7 +49,6 @@ class LiveTickStreamManager {
     private channels = new Map<string, TSymbolChannel>();
     private msgSub: { unsubscribe?: () => void } | null = null;
     private restoreSub: { unsubscribe?: () => void } | null = null;
-    private watchdogTimer: ReturnType<typeof setInterval> | null = null;
 
     private ensureGlobalListeners() {
         if (!this.msgSub) {
@@ -98,20 +95,6 @@ class LiveTickStreamManager {
             });
         }
 
-        if (!this.watchdogTimer) {
-            this.watchdogTimer = setInterval(() => {
-                const now = Date.now();
-                if (!api_base.api || api_base.api.connection?.readyState !== 1) return;
-                this.channels.forEach(ch => {
-                    if (ch.listeners.size === 0) return;
-                    const silentFor = now - ch.lastTickAt;
-                    const sinceReq = now - ch.lastRequestAt;
-                    if (silentFor > STALE_MS && sinceReq > REQUEST_COOLDOWN_MS) {
-                        this.reSubscribe(ch);
-                    }
-                });
-            }, 2500);
-        }
     }
 
     private getChannel(symbol: string): TSymbolChannel {
@@ -166,39 +149,6 @@ class LiveTickStreamManager {
                 // keep other subscribers healthy
             }
         });
-    }
-
-    private async reSubscribe(ch: TSymbolChannel) {
-        if (!api_base.api || api_base.api.connection?.readyState !== 1) return;
-        ch.lastRequestAt = Date.now();
-        try {
-            const res = await api_base.api.send({ ticks: ch.symbol, subscribe: 1 });
-            if (res?.subscription?.id) {
-                ch.subId = res.subscription.id;
-                ch.ownsSub = true;
-            }
-            if (res?.tick?.quote !== undefined) {
-                const quote = Number(res.tick.quote);
-                if (Number.isFinite(quote)) {
-                    if (typeof res.tick.pip_size === 'number') ch.pipSize = res.tick.pip_size;
-                    ch.lastQuote = quote.toFixed(ch.pipSize);
-                    ch.lastDigit = getLastDigit(quote, ch.pipSize);
-                    ch.lastTickAt = Date.now();
-                    ch.error = '';
-                    this.notify(ch);
-                }
-            }
-        } catch (err) {
-            const code = err?.error?.code || '';
-            if (code === 'AlreadySubscribed') {
-                // Hydrate latest tick immediately without faking lastTickAt (so watchdog catches dead subs)
-                await this.fetchHistoryOnly(ch, Math.max(100, ch.digits.length || 100));
-            } else {
-                ch.subId = null;
-                ch.ownsSub = false;
-                await this.fetchHistoryOnly(ch, Math.max(100, ch.digits.length || 100));
-            }
-        }
     }
 
     private async fetchHistoryOnly(ch: TSymbolChannel, count: number) {
@@ -304,9 +254,8 @@ class LiveTickStreamManager {
         // Immediately push cached snapshot so UI renders instantaneously
         listener(this.snapshot(ch));
 
-        // Fetch/hydrate if we need more ticks or stream is stale
-        const stale = Date.now() - ch.lastTickAt > STALE_MS;
-        if (ch.digits.length < desiredCount || stale || !ch.subId) {
+        // A quiet stream can be a valid subscription; reconnects explicitly restore it.
+        if (ch.digits.length < desiredCount || !ch.subId) {
             this.fetchAndSubscribe(ch, desiredCount);
         }
 

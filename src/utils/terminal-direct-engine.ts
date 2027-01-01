@@ -71,7 +71,6 @@ export class TerminalDirectEngine {
     private msgSub: { unsubscribe?: () => void } | null = null;
     private restoreSub: { unsubscribe?: () => void } | null = null;
     private watchdogTimer: ReturnType<typeof setInterval> | null = null;
-    private lastActivityAt = 0;
     private stopEventRequested = false;
     private stopEventEmitted = false;
 
@@ -206,7 +205,6 @@ export class TerminalDirectEngine {
         this.stopEventEmitted = false;
         this.running = true;
         this.paused = false;
-        this.lastActivityAt = Date.now();
 
         this.attachListeners();
         this.subscribeTicks(this.config.symbol);
@@ -288,7 +286,6 @@ export class TerminalDirectEngine {
                 if (data.tick.id && !this.tickSubId) {
                     this.tickSubId = data.tick.id;
                 }
-                this.lastActivityAt = Date.now();
                 const speedMode = isSpeedModeEnabled();
                 // In Speed Mode (1T), buy on EVERY new tick even while previous contract(s) are still open!
                 // In normal mode, wait until the open contract settles.
@@ -305,7 +302,6 @@ export class TerminalDirectEngine {
                 if (!tracked) return;
                 const now = Date.now();
                 tracked.lastUpdateAt = now;
-                this.lastActivityAt = now;
 
                 // Post EVERY update of EVERY contract to Run Panel / Transactions / Summary
                 globalObserver.emit('bot.contract', {
@@ -405,9 +401,10 @@ export class TerminalDirectEngine {
             }
         });
 
-        // Watchdog: recovers ANY stalled open contract or silent tick feed automatically
+        // Refresh stalled open contracts while connected; the connection-restored handler
+        // recreates tick subscriptions after a real socket reconnect.
         this.watchdogTimer = setInterval(() => {
-            if (!this.running || !this.config || !api_base.api) return;
+            if (!this.running || !this.config || api_base.api?.connection?.readyState !== 1) return;
             const now = Date.now();
             this.activeContracts.forEach((info, cid) => {
                 if (now - info.lastUpdateAt > 4000) {
@@ -417,10 +414,6 @@ export class TerminalDirectEngine {
                     ).catch(() => {});
                 }
             });
-            if (now - this.lastActivityAt > 7000) {
-                this.lastActivityAt = now;
-                this.subscribeTicks(this.config.symbol);
-            }
         }, 2500);
     }
 
@@ -553,7 +546,6 @@ export class TerminalDirectEngine {
         this.inFlightStake = amount;
         this.lastBoughtEpoch = epoch ?? null;
         this.lastBoughtSymbol = this.config.symbol;
-        this.lastActivityAt = Date.now();
 
         globalObserver.emit('contract.status', {
             id: 'contract.purchase_sent',

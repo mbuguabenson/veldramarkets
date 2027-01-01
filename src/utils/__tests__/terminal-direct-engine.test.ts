@@ -41,6 +41,8 @@ const config = (overrides = {}) => ({
     ...overrides,
 });
 
+const mockApi = jest.requireMock('@/external/bot-skeleton').api_base.api;
+
 const flushPromises = async () => {
     await Promise.resolve();
     await Promise.resolve();
@@ -51,9 +53,28 @@ describe('TerminalDirectEngine safety behavior', () => {
         mockMessageListeners.length = 0;
         mockObserverEmit.mockClear();
         mockSendPurchase.mockReset();
+        mockApi.send.mockClear();
         mockSendPurchase.mockImplementation(() =>
             Promise.resolve({ buy: { contract_id: `contract-${mockSendPurchase.mock.calls.length}` } })
         );
+    });
+
+    afterEach(() => {
+        jest.useRealTimers();
+    });
+
+    it('does not resubscribe to a quiet tick feed while the socket is still open', async () => {
+        jest.useFakeTimers();
+        const engine = new TerminalDirectEngine();
+
+        engine.start(config({ shouldAllowTrade: () => ({ allow: false }) }));
+        await flushPromises();
+        expect(mockApi.send).toHaveBeenCalledTimes(1);
+
+        jest.advanceTimersByTime(60_000);
+
+        expect(mockApi.send).toHaveBeenCalledTimes(1);
+        engine.stop();
     });
 
     it('caps concurrent Speed Mode contracts and continues tracking them after Stop', async () => {

@@ -286,6 +286,7 @@ const StrategyBuilder = observer(({ handleTabChange }: TStrategyBuilderProps) =>
             return {
                 name: card.name || 'Instant Strategy',
                 market: mkt,
+                currency: client.currency || 'USD',
                 tradeTypeCategory: tt.category,
                 tradeType: tt.tradeType,
                 contractType: card.contractType,
@@ -302,7 +303,7 @@ const StrategyBuilder = observer(({ handleTabChange }: TStrategyBuilderProps) =>
                 reanalyzePauseSec: card.reanalyzePauseSec,
             };
         },
-        [getMarketsForGroup]
+        [client.currency, getMarketsForGroup]
     );
 
     const scanBestForCard = React.useCallback(

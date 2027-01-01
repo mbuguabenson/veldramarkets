@@ -110,6 +110,7 @@ export const evaluateLiveClause = (
 export type TInstantStrategyParams = {
     name?: string;
     market: TMarketOption;
+    currency?: string;
     tradeTypeCategory: string;
     tradeType: string;
     contractType: string;
@@ -305,6 +306,7 @@ export const generateInstantStrategyXml = (params: TInstantStrategyParams): stri
     const predictionVal = needsPrediction ? Math.max(0, Math.min(9, Math.floor(Number(params.prediction) || 0))) : 0;
     const burstRuns = Math.max(1, Math.min(20, Math.floor(params.burstRuns || 1)));
     const reanalyzePauseSec = Math.max(0, Math.min(300, Math.floor(params.reanalyzePauseSec || 0)));
+    const currency = params.currency?.trim() || 'USD';
     const useBurst = burstRuns > 1;
 
     const varStake = uid('v_st');
@@ -542,7 +544,7 @@ export const generateInstantStrategyXml = (params: TInstantStrategyParams): stri
       <block type="trade_definition_tradeoptions" id="${uid('to')}">
         <mutation has_first_barrier="false" has_second_barrier="false" has_prediction="${needsPrediction ? 'true' : 'false'}"></mutation>
         <field name="DURATIONTYPE_LIST">${esc(durationUnit)}</field>
-        <field name="CURRENCY_LIST">USD</field>
+        <field name="CURRENCY_LIST">${esc(currency)}</field>
         <value name="DURATION" strategy_value="duration">
           <shadow type="math_number_positive" id="${uid('dur')}">
             <field name="NUM">${duration}</field>
