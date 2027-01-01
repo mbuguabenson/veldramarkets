@@ -14,6 +14,7 @@ export default class ActiveSymbols {
         this.is_initialised = false;
         this.has_initialization_error = false;
         this.processed_symbols = {};
+        this.retrieve_promise = null;
         this.trading_times = trading_times;
     }
 
@@ -23,6 +24,7 @@ export default class ActiveSymbols {
         this.is_initialised = false;
         this.has_initialization_error = false;
         this.init_promise = new PendingPromise();
+        this.retrieve_promise = null;
     }
 
     /**
@@ -50,6 +52,22 @@ export default class ActiveSymbols {
             return this.active_symbols;
         }
 
+        if (this.retrieve_promise) {
+            return this.retrieve_promise;
+        }
+
+        const retrieval = this.loadActiveSymbols();
+        this.retrieve_promise = retrieval;
+        try {
+            return await retrieval;
+        } finally {
+            if (this.retrieve_promise === retrieval) {
+                this.retrieve_promise = null;
+            }
+        }
+    }
+
+    async loadActiveSymbols() {
         // Wait for api_base to have symbols available
         if (api_base.has_active_symbols) {
             this.active_symbols = api_base?.active_symbols ?? [];
