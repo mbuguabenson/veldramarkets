@@ -891,15 +891,10 @@ const Terminal = observer(({ handleTabChange }: TTerminalProps) => {
             setWindowRemainingSec(winNow.remainingSec);
             setGuardNotice('');
 
-            // Always stop Direct CMD engine synchronously first
-            if (terminalDirectEngine.isRunning() || terminalDirectEngine.hasOpenContract()) {
-                terminalDirectEngine.stop(true, reason);
-            }
-            // Hard-clear stopping lock if a previous stop hung, and always pause + stop bot safely
-            if (run_panel.is_running || run_panel.has_open_contract || run_panel.is_paused) {
+            if (terminalDirectEngine.isRunning()) {
+                terminalDirectEngine.pause(reason);
+            } else if ((run_panel.is_running || run_panel.has_open_contract) && !run_panel.is_paused) {
                 run_panel.onPauseButtonClick?.();
-                api_base.is_stopping = false;
-                run_panel.stopBot();
             }
             setRunSyncStatus({ active: true, source: 'terminal', label: `Paused · Until ${winNow.endLabel}` });
             logTerm(
@@ -944,6 +939,15 @@ const Terminal = observer(({ handleTabChange }: TTerminalProps) => {
             setGuardNotice('');
             if (!user_wants_running_ref.current) return;
 
+            if (terminalDirectEngine.isRunning()) {
+                if (terminalDirectEngine.isPaused()) terminalDirectEngine.resume(reason);
+                return;
+            }
+            if (run_panel.is_running && run_panel.is_paused) {
+                run_panel.onResumeButtonClick?.();
+                return;
+            }
+
             if (inst_queue_ref.current) {
                 const active = inst_strategies_ref.current.filter(s => s.enabled);
                 if (active[0]) {
@@ -953,7 +957,7 @@ const Terminal = observer(({ handleTabChange }: TTerminalProps) => {
             }
             await loadAndRun(current_market, reason);
         },
-        [current_market, launchInstantCard, loadAndRun, window_minutes]
+        [current_market, launchInstantCard, loadAndRun, run_panel, window_minutes]
     );
 
     const armSession = () => {

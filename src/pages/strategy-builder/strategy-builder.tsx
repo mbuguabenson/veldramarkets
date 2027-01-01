@@ -496,12 +496,16 @@ const StrategyBuilder = observer(({ handleTabChange }: TStrategyBuilderProps) =>
             setIsWindowPaused(false);
             setPauseReason('');
             if (!user_wants_running_ref.current) return;
+            if (run_panel.is_running && run_panel.is_paused) {
+                run_panel.onResumeButtonClick?.();
+                return;
+            }
             const enabled = strategies_ref.current.filter(s => s.enabled);
             if (enabled[0]) {
                 await launchCard(enabled[0], reason);
             }
         },
-        [launchCard]
+        [launchCard, run_panel]
     );
 
     // Real-clock window rollover check
@@ -636,8 +640,8 @@ const StrategyBuilder = observer(({ handleTabChange }: TStrategyBuilderProps) =>
                     true
                 )}) — pauses until ${winNow.endLabel}.`
             );
-            if (run_panel.is_running || run_panel.has_open_contract) {
-                run_panel.stopBot();
+            if ((run_panel.is_running || run_panel.has_open_contract) && !run_panel.is_paused) {
+                run_panel.onPauseButtonClick?.();
             }
             setRunSyncStatus({ active: true, source: 'strategy_builder', label: `Paused · Until ${winNow.endLabel}` });
             emitTradeTargetResult({
