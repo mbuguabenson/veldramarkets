@@ -8,6 +8,7 @@ import { DBOT_TABS } from '@/constants/bot-contents';
 import { observer as globalObserver } from '@/external/bot-skeleton';
 import { useStore } from '@/hooks/useStore';
 import { formatCountdown, getRealClockWindow, useRealClockWindow } from '@/utils/clock-window';
+import { getExistingRunnerAction } from '@/utils/runner-recovery';
 import { RUN_SYNC_EVENTS, setRunSyncStatus } from '@/utils/run-sync';
 import { formatDisplayMoney, useDisplayCurrency } from '@/utils/usd-kes-rate';
 import { useDraggablePanel } from '@/utils/use-draggable-panel';
@@ -116,13 +117,31 @@ const BotBuilderHourlyTarget = observer(() => {
     }, [run_panel.is_running, wasStopped]);
 
     const resumeNow = React.useCallback(async () => {
+        const wasPausedForWindow = pausedRef.current;
         pausedRef.current = false;
         setIsPausedForWindow(false);
         setPauseReason('');
         if (!client.is_logged_in) return;
-        if (run_panel.is_running && run_panel.is_paused) {
+        const resumeAction = getExistingRunnerAction(run_panel.is_running, run_panel.is_paused);
+        if (resumeAction === 'resume') {
             run_panel.onResumeButtonClick?.();
             setRunSyncStatus({ active: true, isPaused: false, source: 'bot_builder', label: localize('Running') });
+        } else if (resumeAction === 'continue') {
+            setRunSyncStatus({ active: true, isPaused: false, source: 'bot_builder', label: localize('Running') });
+        } else if (wasPausedForWindow) {
+            const message = localize(
+                'Hourly pause ended, but the original strategy runner is no longer active. It was not restarted.'
+            );
+            pausedRef.current = true;
+            setIsPausedForWindow(true);
+            setPauseReason(message);
+            setRunSyncStatus({
+                active: true,
+                isPaused: true,
+                source: 'bot_builder',
+                label: localize('Paused · Runner unavailable'),
+            });
+            botNotification(message);
         } else if (!run_panel.is_running) {
             setRunSyncStatus({ active: true, isPaused: false, source: 'bot_builder', label: localize('Running') });
             await run_panel.onRunButtonClick();

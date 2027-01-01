@@ -9,6 +9,7 @@ import { DBOT_TABS } from '@/constants/bot-contents';
 import { MASKED_BALANCE, useBalanceVisibility } from '@/utils/balance-visibility';
 import { scanBestMarkets, TMarketScore } from '@/utils/best-market-scanner';
 import { formatCountdown, getRealClockWindow, useRealClockWindow } from '@/utils/clock-window';
+import { getExistingRunnerAction } from '@/utils/runner-recovery';
 import { useLiveTickStream } from '@/utils/live-tick-stream';
 import { registerTabRunner, RUN_SYNC_EVENTS, setRunSyncStatus } from '@/utils/run-sync';
 import {
@@ -944,21 +945,28 @@ const Terminal = observer(({ handleTabChange }: TTerminalProps) => {
                 if (terminalDirectEngine.isPaused()) terminalDirectEngine.resume(reason);
                 return;
             }
-            if (run_panel.is_running && run_panel.is_paused) {
+            const resumeAction = getExistingRunnerAction(
+                Boolean(run_panel.is_running || run_panel.dbot?.is_bot_running),
+                Boolean(run_panel.is_paused || run_panel.dbot?.is_bot_paused)
+            );
+            if (resumeAction === 'resume') {
                 run_panel.onResumeButtonClick?.();
                 return;
             }
+            if (resumeAction === 'continue') return;
 
-            if (inst_queue_ref.current) {
-                const active = inst_strategies_ref.current.filter(s => s.enabled);
-                if (active[0]) {
-                    await launchInstantCard(active[0], reason);
-                    return;
-                }
-            }
-            await loadAndRun(current_market, reason);
+            const message = localize(
+                '{{reason}}: the original strategy runner is no longer active. It was not restarted.',
+                { reason }
+            );
+            window_paused_ref.current = true;
+            setIsWindowPaused(true);
+            setPauseReason(message);
+            setGuardNotice(message);
+            setRunSyncStatus({ active: true, isPaused: true, source: 'terminal', label: 'Paused · Runner unavailable' });
+            logTerm(message, 'warn');
         },
-        [current_market, launchInstantCard, loadAndRun, run_panel, window_minutes]
+        [logTerm, run_panel, window_minutes]
     );
 
     const armSession = () => {
@@ -1211,20 +1219,32 @@ const Terminal = observer(({ handleTabChange }: TTerminalProps) => {
         } else if (conn_status === CONNECTION_STATUS.OPENED && prev !== CONNECTION_STATUS.OPENED) {
             if (reconnect_resume_ref.current && user_wants_running_ref.current && always_run && !switching_ref.current && !window_paused_ref.current) {
                 reconnect_resume_ref.current = false;
-                logTerm('Connection restored! Auto-resuming strategy...', 'ok');
+                logTerm('Connection restored! Continuing the existing strategy...', 'ok');
                 setTimeout(() => {
                     if (user_wants_running_ref.current && always_run && !switching_ref.current && !window_paused_ref.current) {
-                        const activeCard = inst_strategies_ref.current.find(s => s.id === active_inst_ref.current);
-                        if (activeCard) {
-                            launchInstantCard(activeCard, 'Auto-Resume');
-                        } else {
-                            loadAndRun(current_market, 'Auto-Resume');
+                        if (terminalDirectEngine.isRunning()) {
+                            if (terminalDirectEngine.isPaused()) terminalDirectEngine.resume('Connection restored');
+                            return;
                         }
+                        const resumeAction = getExistingRunnerAction(
+                            Boolean(run_panel.is_running || run_panel.dbot?.is_bot_running),
+                            Boolean(run_panel.is_paused || run_panel.dbot?.is_bot_paused)
+                        );
+                        if (resumeAction === 'resume') {
+                            run_panel.onResumeButtonClick?.();
+                            return;
+                        }
+                        if (resumeAction === 'continue') return;
+
+                        const message = 'Connection restored, but the original strategy runner is no longer active. It was not restarted.';
+                        setGuardNotice(localize(message));
+                        setRunSyncStatus({ active: true, isPaused: true, source: 'terminal', label: 'Paused · Runner unavailable' });
+                        logTerm(message, 'warn');
                     }
                 }, 2000);
             }
         }
-    }, [always_run, conn_status, current_market, launchInstantCard, loadAndRun, logTerm]);
+    }, [always_run, conn_status, logTerm, run_panel]);
 
     // Guardrails + Multi-Strategy Burst Rotation + Optional Market Rotation
     React.useEffect(() => {
@@ -1259,7 +1279,7 @@ const Terminal = observer(({ handleTabChange }: TTerminalProps) => {
         setInstBurstDone(inst_burst_count_ref.current);
         timed_trades_ref.current = timed_trades_ref.current.filter(t => now - t.ts <= 3600000);
 
-        if (!user_wants_running_ref.current || window_paused_ref.current) return;
+        if (!user_wants_running_ref.current) return;
 
         const currentWindowProfit = window_profit_ref.current;
         const profitMin = timed_trades_ref.current.filter(t => now - t.ts <= 60000).reduce((s, t) => s + t.profit, 0);
@@ -1302,7 +1322,14 @@ const Terminal = observer(({ handleTabChange }: TTerminalProps) => {
             });
             return;
         }
-        if (hourly_target_enabled && target_per_hour !== '' && Number.isFinite(tph) && tph > 0 && currentWindowProfit >= tph) {
+        if (
+            !window_paused_ref.current &&
+            hourly_target_enabled &&
+            target_per_hour !== '' &&
+            Number.isFinite(tph) &&
+            tph > 0 &&
+            currentWindowProfit >= tph
+        ) {
             pauseForWindow(
                 `Target / ${window_minutes || 60}m reached (${showMoney(currentWindowProfit, currency, true)} / ${showMoney(tph, currency, true)})`,
                 currentWindowProfit
@@ -1347,6 +1374,8 @@ const Terminal = observer(({ handleTabChange }: TTerminalProps) => {
             });
             return;
         }
+
+        if (window_paused_ref.current) return;
 
         if (smart_entry.enabled && smart_entry.mode === 'even_odd_smart' && smart_entry.eoPauseOnOppAppear) {
             if (shouldPauseEvenOddBurst(live_entry_stream.digits, smart_entry.eoTarget)) {

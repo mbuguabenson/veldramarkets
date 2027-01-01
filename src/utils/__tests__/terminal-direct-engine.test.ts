@@ -170,6 +170,27 @@ describe('TerminalDirectEngine safety behavior', () => {
         expect(mockSendPurchase.mock.calls[2][1].parameters.amount).toBe(4);
     });
 
+    it('preserves loss progression when pausing and resuming the same runner', async () => {
+        const engine = new TerminalDirectEngine();
+        engine.start(config({ martingale: 2 }));
+        await flushPromises();
+
+        mockMessageListeners[0]({
+            data: {
+                msg_type: 'proposal_open_contract',
+                proposal_open_contract: { contract_id: 'contract-1', is_sold: 1, profit: -1 },
+            },
+        });
+        expect(engine.getStats().currentStake).toBe(2);
+
+        engine.pause();
+        engine.resume();
+        await flushPromises();
+
+        expect(mockSendPurchase).toHaveBeenCalledTimes(2);
+        expect(mockSendPurchase.mock.calls[1][1].parameters.amount).toBe(2);
+    });
+
     it('caps custom Martingale progression against the latest account balance', async () => {
         const engine = new TerminalDirectEngine();
         engine.start(

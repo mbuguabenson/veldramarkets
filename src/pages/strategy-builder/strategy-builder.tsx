@@ -19,6 +19,7 @@ import { useStore } from '@/hooks/useStore';
 import { MASKED_BALANCE, useBalanceVisibility } from '@/utils/balance-visibility';
 import { scanBestMarkets, TMarketScore } from '@/utils/best-market-scanner';
 import { formatCountdown, getRealClockWindow, useRealClockWindow } from '@/utils/clock-window';
+import { getExistingRunnerAction } from '@/utils/runner-recovery';
 import { useLiveTickStream } from '@/utils/live-tick-stream';
 import { registerTabRunner, RUN_SYNC_EVENTS, setRunSyncStatus } from '@/utils/run-sync';
 import {
@@ -497,16 +498,25 @@ const StrategyBuilder = observer(({ handleTabChange }: TStrategyBuilderProps) =>
             setIsWindowPaused(false);
             setPauseReason('');
             if (!user_wants_running_ref.current) return;
-            if (run_panel.is_running && run_panel.is_paused) {
+            const resumeAction = getExistingRunnerAction(
+                Boolean(run_panel.is_running || run_panel.dbot?.is_bot_running),
+                Boolean(run_panel.is_paused || run_panel.dbot?.is_bot_paused)
+            );
+            if (resumeAction === 'resume') {
                 run_panel.onResumeButtonClick?.();
                 return;
             }
-            const enabled = strategies_ref.current.filter(s => s.enabled);
-            if (enabled[0]) {
-                await launchCard(enabled[0], reason);
-            }
+            if (resumeAction === 'continue') return;
+
+            const message = `${reason}: the original strategy runner is no longer active. It was not restarted.`;
+            window_paused_ref.current = true;
+            setIsWindowPaused(true);
+            setPauseReason(message);
+            setStatusNote(message);
+            setRunSyncStatus({ active: true, isPaused: true, source: 'strategy_builder', label: 'Paused · Runner unavailable' });
+            botNotification(localize(message));
         },
-        [launchCard, run_panel]
+        [run_panel]
     );
 
     // Real-clock window rollover check
@@ -539,16 +549,30 @@ const StrategyBuilder = observer(({ handleTabChange }: TStrategyBuilderProps) =>
             ) {
                 reconnect_resume_ref.current = false;
                 setTimeout(() => {
-                    const target =
-                        strategies_ref.current.find(s => s.id === active_id_ref.current) ||
-                        strategies_ref.current.find(s => s.enabled);
-                    if (target && user_wants_running_ref.current && !window_paused_ref.current) {
-                        launchCard(target, 'Auto-Resume');
+                    if (!user_wants_running_ref.current || window_paused_ref.current) return;
+                    const resumeAction = getExistingRunnerAction(
+                        Boolean(run_panel.is_running || run_panel.dbot?.is_bot_running),
+                        Boolean(run_panel.is_paused || run_panel.dbot?.is_bot_paused)
+                    );
+                    if (resumeAction === 'resume') {
+                        run_panel.onResumeButtonClick?.();
+                        return;
                     }
+                    if (resumeAction === 'continue') return;
+
+                    const message = 'Connection restored, but the original strategy runner is no longer active. It was not restarted.';
+                    setStatusNote(message);
+                    setRunSyncStatus({
+                        active: true,
+                        isPaused: true,
+                        source: 'strategy_builder',
+                        label: 'Paused · Runner unavailable',
+                    });
+                    botNotification(localize(message));
                 }, 2000);
             }
         }
-    }, [always_run, conn_status, launchCard]);
+    }, [always_run, conn_status, run_panel]);
 
     const armAndRun = async (singleCard?: TInstantStrategyCard) => {
         const enabled = singleCard ? [singleCard] : strategies.filter(s => s.enabled);
@@ -621,42 +645,7 @@ const StrategyBuilder = observer(({ handleTabChange }: TStrategyBuilderProps) =>
         setWindowProfit(window_profit_ref.current);
         setBurstDone(burst_count_ref.current);
 
-        if (!user_wants_running_ref.current || window_paused_ref.current) return;
-
-        const tph = Number(target_per_hour);
-        if (
-            hourly_target_enabled &&
-            target_per_hour !== '' &&
-            Number.isFinite(tph) &&
-            tph > 0 &&
-            window_profit_ref.current >= tph
-        ) {
-            const winNow = getRealClockWindow(Date.now(), Number(window_minutes) || 60);
-            window_paused_ref.current = true;
-            setIsWindowPaused(true);
-            setPauseReason(
-                `Target hit in ${winNow.startLabel}–${winNow.endLabel} window (${showMoney(
-                    window_profit_ref.current,
-                    currency,
-                    true
-                )}) — pauses until ${winNow.endLabel}.`
-            );
-            if ((run_panel.is_running || run_panel.has_open_contract) && !run_panel.is_paused) {
-                run_panel.onPauseButtonClick?.();
-            }
-            setRunSyncStatus({ active: true, source: 'strategy_builder', label: `Paused · Until ${winNow.endLabel}` });
-            emitTradeTargetResult({
-                type: 'tp',
-                profit: window_profit_ref.current,
-                currency,
-                target: tph,
-                reason: `Hourly target hit for ${winNow.startLabel}–${winNow.endLabel}! Resumes at ${winNow.endLabel}.`,
-                runs: stats.number_of_runs,
-                wins: stats.won_contracts,
-                losses: stats.lost_contracts,
-            });
-            return;
-        }
+        if (!user_wants_running_ref.current) return;
 
         // Enforce active card TP / SL against THIS run's profit (not stale prior-run history)
         const activeCardObj = strategies_ref.current.find(s => s.id === active_id_ref.current);
@@ -695,6 +684,44 @@ const StrategyBuilder = observer(({ handleTabChange }: TStrategyBuilderProps) =>
                 return;
             }
         }
+
+        const tph = Number(target_per_hour);
+        if (
+            !window_paused_ref.current &&
+            hourly_target_enabled &&
+            target_per_hour !== '' &&
+            Number.isFinite(tph) &&
+            tph > 0 &&
+            window_profit_ref.current >= tph
+        ) {
+            const winNow = getRealClockWindow(Date.now(), Number(window_minutes) || 60);
+            window_paused_ref.current = true;
+            setIsWindowPaused(true);
+            setPauseReason(
+                `Target hit in ${winNow.startLabel}–${winNow.endLabel} window (${showMoney(
+                    window_profit_ref.current,
+                    currency,
+                    true
+                )}) — pauses until ${winNow.endLabel}.`
+            );
+            if ((run_panel.is_running || run_panel.has_open_contract) && !run_panel.is_paused) {
+                run_panel.onPauseButtonClick?.();
+            }
+            setRunSyncStatus({ active: true, source: 'strategy_builder', label: `Paused · Until ${winNow.endLabel}` });
+            emitTradeTargetResult({
+                type: 'tp',
+                profit: window_profit_ref.current,
+                currency,
+                target: tph,
+                reason: `Hourly target hit for ${winNow.startLabel}–${winNow.endLabel}! Resumes at ${winNow.endLabel}.`,
+                runs: stats.number_of_runs,
+                wins: stats.won_contracts,
+                losses: stats.lost_contracts,
+            });
+            return;
+        }
+
+        if (window_paused_ref.current) return;
 
         // Pause immediately if Even/Odd excluded opposite digits appear during burst
         if (
